@@ -153,6 +153,10 @@ export function MessageInput({
   const mountedRef = useRef(true);
   const recordedPreviewUrlRef = useRef<string | null>(null);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isTypingActiveRef = useRef(false);
+  const lastTypingEmitAtRef = useRef(0);
+  const onTypingStopRef = useRef(onTypingStop);
+  onTypingStopRef.current = onTypingStop;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<RichTextComposerHandle>(null);
@@ -199,6 +203,10 @@ export function MessageInput({
       recorderSessionRef.current?.cancel();
       recorderSessionRef.current = null;
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      if (isTypingActiveRef.current) {
+        isTypingActiveRef.current = false;
+        onTypingStopRef.current();
+      }
       if (recordedPreviewUrlRef.current) {
         URL.revokeObjectURL(recordedPreviewUrlRef.current);
         recordedPreviewUrlRef.current = null;
@@ -335,13 +343,41 @@ export function MessageInput({
     ]
   );
 
+  const stopTypingImmediately = useCallback(() => {
+    if (typingTimeoutRef.current) {
+      clearTimeout(typingTimeoutRef.current);
+      typingTimeoutRef.current = null;
+    }
+    if (isTypingActiveRef.current) {
+      isTypingActiveRef.current = false;
+      lastTypingEmitAtRef.current = 0;
+      onTypingStop();
+    }
+  }, [onTypingStop]);
+
   const handleTextChange = (val: string) => {
     setText(val);
-    onTypingStart();
+    if (!val.trim()) {
+      stopTypingImmediately();
+      return;
+    }
+
+    const now = Date.now();
+    if (!isTypingActiveRef.current || now - lastTypingEmitAtRef.current >= 2200) {
+      isTypingActiveRef.current = true;
+      lastTypingEmitAtRef.current = now;
+      onTypingStart();
+    }
+
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
     typingTimeoutRef.current = setTimeout(() => {
-      onTypingStop();
-    }, 1800);
+      typingTimeoutRef.current = null;
+      if (isTypingActiveRef.current) {
+        isTypingActiveRef.current = false;
+        lastTypingEmitAtRef.current = 0;
+        onTypingStop();
+      }
+    }, 2400);
   };
 
   const addFilesToStage = (
@@ -444,8 +480,7 @@ export function MessageInput({
     if (editingMessage) {
       const isTextEdit = editingMessage.messageType === 'text';
       if ((isTextEdit && !trimmed) || savingEdit) return;
-      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
-      onTypingStop();
+      stopTypingImmediately();
 
       setSavingEdit(true);
       try {
@@ -468,8 +503,7 @@ export function MessageInput({
     }
 
     if (recordedBlob) {
-      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
-      onTypingStop();
+      stopTypingImmediately();
       const blobToSend = recordedBlob;
       const durationToSend = recordSeconds;
       cancelRecording();
@@ -483,8 +517,7 @@ export function MessageInput({
     }
 
     if (stagedMedia.length > 0) {
-      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
-      onTypingStop();
+      stopTypingImmediately();
       const itemsToSend = [...stagedMedia];
       const batchType = resolveBatchMessageType(itemsToSend);
       // Clear staged list WITHOUT revoking previewUrls (transferred to optimistic message)
@@ -502,8 +535,7 @@ export function MessageInput({
     }
 
     if (!trimmed) return;
-    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
-    onTypingStop();
+    stopTypingImmediately();
 
     setText('');
     setShowEmoji(false);

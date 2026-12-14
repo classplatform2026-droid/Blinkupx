@@ -27,6 +27,12 @@ import { Modal } from '../../components/Modal';
 import { PrimaryButton } from '../../components/PrimaryButton';
 import { SharedMediaPanel } from '../../components/SharedMediaPanel';
 import { EmptyState, ErrorState, LoadingState } from '../../components/States';
+import {
+  ChatTypingBubble,
+  TypingDots,
+  formatTypingLabel,
+  type TypingParticipantInfo,
+} from '../../components/TypingIndicator';
 import { UserAvatar } from '../../components/UserAvatar';
 import { useAuth } from '../../context/AuthContext';
 import { useSocket } from '../../context/SocketContext';
@@ -112,6 +118,7 @@ export function GroupChatPage() {
     contentWrapperRef,
     bottomRef,
     scrollToBottom,
+    checkIsNearBottom,
     handleScroll,
     loadOlder,
     hydrateCachedThread,
@@ -528,6 +535,15 @@ export function GroupChatPage() {
     }
   };
 
+  const activeTypingCount = convIdForHook ? (typingMap[convIdForHook] || []).length : 0;
+  useEffect(() => {
+    if (activeTypingCount > 0 && !hasNewerMessages && checkIsNearBottom()) {
+      requestAnimationFrame(() => {
+        scrollToBottom('smooth');
+      });
+    }
+  }, [activeTypingCount, hasNewerMessages, checkIsNearBottom, scrollToBottom]);
+
   if (loading) {
     return (
       <div className="flex-1 flex flex-col bg-[#181818]">
@@ -583,6 +599,20 @@ export function GroupChatPage() {
   const isOwner = community.myRole === 'owner';
 
   const typingList = typingMap[convId] || [];
+  const resolvedTypers: TypingParticipantInfo[] = typingList.map((entry) => {
+    const member = community.members.find((m) => m.user.id === entry.userId)?.user;
+    const convParticipant = conversation?.participants.find(
+      (p) => p.userId === entry.userId
+    );
+    return {
+      userId: entry.userId,
+      username: entry.username,
+      fullName:
+        entry.fullName || member?.fullName || convParticipant?.user?.fullName,
+      avatar:
+        member?.avatar || convParticipant?.user?.avatar || undefined,
+    };
+  });
   const aiStatus = convId ? aiStatusMap[convId] : undefined;
   const filteredMessages = searchQuery.trim()
     ? messages.filter((m) =>
@@ -615,12 +645,16 @@ export function GroupChatPage() {
               </h1>
               <p className="text-xs text-[#999999] font-mono tabular-nums truncate">
                 {aiStatus?.status === 'thinking' ? (
-                  <span className="text-[#A3E635] font-sans">
-                    Blink is thinking...
+                  <span className="inline-flex items-center gap-1.5 text-[#A3E635] font-sans">
+                    <TypingDots size="xs" tone="lime" className="shrink-0" />
+                    <span>Blink is thinking</span>
                   </span>
-                ) : typingList.length > 0 ? (
-                  <span className="text-[#22C55E] font-sans">
-                    {typingList[0].username} is typing...
+                ) : resolvedTypers.length > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 text-[#22C55E] font-sans">
+                    <TypingDots size="xs" tone="accent" className="shrink-0" />
+                    <span className="truncate">
+                      {formatTypingLabel(resolvedTypers, true)}
+                    </span>
                   </span>
                 ) : (
                   `${community.memberCount} members · ${community.privacy}`
@@ -956,6 +990,13 @@ export function GroupChatPage() {
                   {aiStatus.message || "Blink couldn't respond. Please try again."}
                 </span>
               </div>
+            )}
+            {!hasNewerMessages && resolvedTypers.length > 0 && (
+              <ChatTypingBubble
+                typers={resolvedTypers}
+                isGroup
+                compact={user?.settings?.density === 'compact'}
+              />
             )}
             <div ref={bottomRef} />
           </div>

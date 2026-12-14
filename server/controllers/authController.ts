@@ -344,3 +344,32 @@ export async function logout(req: AuthenticatedRequest, res: Response) {
   clearAuthCookie(req, res);
   res.json({ success: true, message: 'Logged out.' });
 }
+
+export async function exitImpersonation(req: AuthenticatedRequest, res: Response) {
+  const adminId = req.impersonatedBy;
+  if (!adminId) {
+    throw new AppError('Not currently impersonating another account.', 400, 'NOT_IMPERSONATING');
+  }
+
+  const adminUser = await User.findById(adminId);
+  if (!adminUser || !adminUser.isVerified || adminUser.role !== 'admin') {
+    throw new AppError('Administrator account unavailable.', 403, 'FORBIDDEN');
+  }
+
+  adminUser.onlineStatus = true;
+  adminUser.lastSeen = new Date();
+  await adminUser.save();
+
+  const token = signAuthToken(adminUser);
+  setAuthCookie(req, res, token);
+
+  res.json({
+    success: true,
+    message: 'Returned to Administrator account.',
+    data: {
+      user: serializeUser(adminUser),
+      token,
+    },
+  });
+}
+

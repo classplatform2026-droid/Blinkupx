@@ -43,11 +43,17 @@ export interface AiChatStatusEntry {
   updatedAt: number;
 }
 
+export interface TypingEntry {
+  userId: string;
+  username: string;
+  fullName?: string;
+}
+
 interface SocketContextValue {
   socket: Socket | null;
   connected: boolean;
   presenceMap: Record<string, PresenceEntry>;
-  typingMap: Record<string, Array<{ userId: string; username: string }>>;
+  typingMap: Record<string, TypingEntry[]>;
   aiStatusMap: Record<string, AiChatStatusEntry>;
 }
 
@@ -90,9 +96,7 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
   const [socket, setSocket] = useState<Socket | null>(null);
   const [connected, setConnected] = useState(false);
   const [presenceMap, setPresenceMap] = useState<Record<string, PresenceEntry>>({});
-  const [typingMap, setTypingMap] = useState<
-    Record<string, Array<{ userId: string; username: string }>>
-  >({});
+  const [typingMap, setTypingMap] = useState<Record<string, TypingEntry[]>>({});
   const [aiStatusMap, setAiStatusMap] = useState<Record<string, AiChatStatusEntry>>({});
   const typingTimeoutsRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const aiStatusTimeoutsRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
@@ -270,6 +274,22 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
     s.on('message:new', (msg: Message) => {
       if (msg.senderType === 'ai' || msg.sender?.isAi) {
         clearAiStatusForConv(msg.conversationId);
+      } else if (msg.senderId) {
+        const typingKey = `${msg.conversationId}:${msg.senderId}`;
+        if (typingTimeoutsRef.current[typingKey]) {
+          clearTimeout(typingTimeoutsRef.current[typingKey]);
+          delete typingTimeoutsRef.current[typingKey];
+        }
+        setTypingMap((prev) => {
+          const list = prev[msg.conversationId];
+          if (!list || !list.some((item) => item.userId === msg.senderId)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            [msg.conversationId]: list.filter((item) => item.userId !== msg.senderId),
+          };
+        });
       }
       acknowledgeDelivered(msg);
       syncIncomingMessageCaches(currentUserId, msg);
@@ -387,7 +407,12 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
 
     s.on(
       'typing:start',
-      (payload: { conversationId: string; userId: string; username: string }) => {
+      (payload: {
+        conversationId: string;
+        userId: string;
+        username: string;
+        fullName?: string;
+      }) => {
         if (payload.userId === currentUserId) return;
         const key = `${payload.conversationId}:${payload.userId}`;
         if (typingTimeoutsRef.current[key]) {
@@ -395,23 +420,44 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
         }
         setTypingMap((prev) => {
           const list = prev[payload.conversationId] || [];
-          if (list.some((item) => item.userId === payload.userId)) return prev;
+          const existingIdx = list.findIndex((item) => item.userId === payload.userId);
+          if (existingIdx !== -1) {
+            const existing = list[existingIdx];
+            if (
+              existing.username === payload.username &&
+              existing.fullName === (payload.fullName || existing.fullName)
+            ) {
+              return prev;
+            }
+            const nextList = [...list];
+            nextList[existingIdx] = {
+              userId: payload.userId,
+              username: payload.username,
+              fullName: payload.fullName || existing.fullName,
+            };
+            return { ...prev, [payload.conversationId]: nextList };
+          }
           return {
             ...prev,
             [payload.conversationId]: [
               ...list,
-              { userId: payload.userId, username: payload.username },
+              {
+                userId: payload.userId,
+                username: payload.username,
+                fullName: payload.fullName,
+              },
             ],
           };
         });
         typingTimeoutsRef.current[key] = setTimeout(() => {
+          delete typingTimeoutsRef.current[key];
           setTypingMap((prev) => ({
             ...prev,
             [payload.conversationId]: (prev[payload.conversationId] || []).filter(
               (item) => item.userId !== payload.userId
             ),
           }));
-        }, 4000);
+        }, 7000);
       }
     );
 
@@ -419,13 +465,18 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
       const key = `${payload.conversationId}:${payload.userId}`;
       if (typingTimeoutsRef.current[key]) {
         clearTimeout(typingTimeoutsRef.current[key]);
+        delete typingTimeoutsRef.current[key];
       }
-      setTypingMap((prev) => ({
-        ...prev,
-        [payload.conversationId]: (prev[payload.conversationId] || []).filter(
-          (item) => item.userId !== payload.userId
-        ),
-      }));
+      setTypingMap((prev) => {
+        const list = prev[payload.conversationId];
+        if (!list || !list.some((item) => item.userId === payload.userId)) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [payload.conversationId]: list.filter((item) => item.userId !== payload.userId),
+        };
+      });
     });
 
     s.on(

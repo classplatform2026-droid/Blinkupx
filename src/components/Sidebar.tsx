@@ -1,4 +1,4 @@
-import { Download, MessageSquare, Phone, User as UserIcon, Users } from 'lucide-react';
+import { Download, MessageSquare, Phone, ShieldCheck, User as UserIcon, Users } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { usePwa } from '../context/PwaContext';
@@ -45,6 +45,21 @@ export function Sidebar() {
             <span className="hidden lg:inline">{label}</span>
           </NavLink>
         ))}
+        {user?.role === 'admin' && (
+          <NavLink
+            to="/admin"
+            className={({ isActive }) =>
+              `flex items-center justify-center lg:justify-start gap-3 min-h-[44px] px-3 rounded-xl text-sm font-medium transition-colors duration-150 whitespace-nowrap ${
+                isActive
+                  ? 'bg-[#242424] text-[#FFFFFF]'
+                  : 'text-[#999999] hover:text-[#FFFFFF] hover:bg-[#202020]'
+              }`
+            }
+          >
+            <ShieldCheck className="w-5 h-5 shrink-0 text-[#22C55E]" />
+            <span className="hidden lg:inline">Admin</span>
+          </NavLink>
+        )}
       </nav>
 
       {canPromptInstall && !isInstalled && (

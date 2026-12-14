@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   checkUsername,
+  exitImpersonation,
   forgotPassword,
   login,
   logout,
@@ -23,5 +24,6 @@ router.post('/resend-otp', authRateLimiter, asyncHandler(resendOtp));
 router.post('/forgot-password', authRateLimiter, asyncHandler(forgotPassword));
 router.post('/reset-password', authRateLimiter, asyncHandler(resetPassword));
 router.post('/logout', requireAuth, asyncHandler(logout));
+router.post('/exit-impersonation', requireAuth, asyncHandler(exitImpersonation));
 
 export default router;

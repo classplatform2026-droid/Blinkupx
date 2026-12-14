@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 export type GeminiErrorCategory =
   | 'quota_or_rate_limit'
@@ -17,6 +17,9 @@ export interface GeminiGenerateRequest {
   systemInstruction: string;
   userPrompt: string;
   timeoutMs: number;
+  thinkingLevel?: 'LOW' | 'MEDIUM' | 'HIGH';
+  responseMimeType?: string;
+  responseSchema?: unknown;
 }
 
 export interface GeminiGenerateResult {
@@ -40,15 +43,20 @@ export class GeminiProviderError extends Error {
 
 const clientCache = new Map<string, GoogleGenAI>();
 
+export function sanitizeGeminiApiKey(raw: string): string {
+  return raw.trim().replace(/^["']|["']$/g, '').trim();
+}
+
 function getClientForApiKey(apiKey: string): GoogleGenAI {
-  const keyHash = crypto.createHash('sha256').update(apiKey).digest('hex');
+  const cleanKey = sanitizeGeminiApiKey(apiKey);
+  const keyHash = crypto.createHash('sha256').update(cleanKey).digest('hex');
   const existing = clientCache.get(keyHash);
   if (existing) {
     return existing;
   }
 
   const client = new GoogleGenAI({
-    apiKey,
+    apiKey: cleanKey,
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
@@ -61,6 +69,14 @@ function getClientForApiKey(apiKey: string): GoogleGenAI {
     if (firstKey) clientCache.delete(firstKey);
   }
   return client;
+}
+
+function scrubDiagnosticText(msg: string): string {
+  return msg
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED_KEY]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140);
 }
 
 export function classifyGeminiError(err: unknown): {
@@ -82,11 +98,14 @@ export function classifyGeminiError(err: unknown): {
     code?: string | number;
     name?: string;
     message?: string;
+    cause?: { code?: string; message?: string };
   } | null;
 
   const status = Number(anyErr?.status || anyErr?.statusCode || 0);
   const rawMsg = String(anyErr?.message || '');
-  const lower = rawMsg.toLowerCase();
+  const causeMsg = anyErr?.cause?.message ? ` (${anyErr.cause.message})` : '';
+  const combined = `${rawMsg}${causeMsg}`;
+  const lower = combined.toLowerCase();
   const errName = String(anyErr?.name || '').toLowerCase();
 
   if (
@@ -156,10 +175,13 @@ export function classifyGeminiError(err: unknown): {
     lower.includes('fetch failed') ||
     lower.includes('network')
   ) {
+    const detail = status >= 500 ? `HTTP ${status}` : scrubDiagnosticText(combined);
     return {
       category: 'transient_upstream',
       retryable: true,
-      safeSummary: 'Transient upstream Gemini service error',
+      safeSummary: detail
+        ? `Transient upstream Gemini service error (${detail})`
+        : 'Transient upstream Gemini service error',
     };
   }
 
@@ -171,11 +193,30 @@ export function classifyGeminiError(err: unknown): {
     };
   }
 
+  const detail = scrubDiagnosticText(combined);
   return {
     category: 'unknown',
     retryable: true,
-    safeSummary: 'Gemini generation failed',
+    safeSummary: detail ? `Gemini generation failed (${detail})` : 'Gemini generation failed',
   };
+}
+
+function resolveThinkingLevel(
+  model: string,
+  requested?: 'LOW' | 'MEDIUM' | 'HIGH'
+): ThinkingLevel | undefined {
+  if (!requested) return undefined;
+  if (!/^gemini-4-(?:hydrogen|neon|argon|carbon)$/i.test(model)) {
+    return undefined;
+  }
+  switch (requested) {
+    case 'LOW':
+      return ThinkingLevel.LOW;
+    case 'MEDIUM':
+      return ThinkingLevel.MEDIUM;
+    case 'HIGH':
+      return ThinkingLevel.HIGH;
+  }
 }
 
 export async function generateWithGemini(
@@ -195,6 +236,8 @@ export async function generateWithGemini(
       );
     });
 
+    const thinkingLevel = resolveThinkingLevel(req.model, req.thinkingLevel);
+
     const response = await Promise.race([
       ai.models.generateContent({
         model: req.model,
@@ -202,6 +245,9 @@ export async function generateWithGemini(
         config: {
           systemInstruction: req.systemInstruction,
           abortSignal: controller.signal,
+          ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
+          ...(req.responseMimeType ? { responseMimeType: req.responseMimeType } : {}),
+          ...(req.responseSchema ? { responseSchema: req.responseSchema as never } : {}),
         },
       }),
       timeoutPromise,

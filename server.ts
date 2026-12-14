@@ -5,10 +5,11 @@ import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
 import mongoose from 'mongoose';
-import { connectDatabase } from './server/config/db.ts';
+import { connectDatabase, getActiveDbMode } from './server/config/db.ts';
 import { env, getServiceStatus, validateAiStartupConfig } from './server/config/env.ts';
 import { apiRateLimiter } from './server/middleware/rateLimit.ts';
 import { sanitizeRequest } from './server/middleware/sanitize.ts';
+import adminRoutes from './server/routes/adminRoutes.ts';
 import authRoutes from './server/routes/authRoutes.ts';
 import callRoutes from './server/routes/callRoutes.ts';
 import communityRoutes from './server/routes/communityRoutes.ts';
@@ -17,7 +18,12 @@ import messageRoutes from './server/routes/messageRoutes.ts';
 import pushRoutes from './server/routes/pushRoutes.ts';
 import searchMediaRoutes from './server/routes/searchMediaRoutes.ts';
 import userRoutes from './server/routes/userRoutes.ts';
-import { initSocketServer } from './server/sockets/index.ts';
+import { createAndDispatchMessage } from './server/services/messageService.ts';
+import {
+  recoverPendingVirtualReplies,
+  startVirtualCharacterInitiativeLoop,
+} from './server/services/virtualCharacterService.ts';
+import { getIO, initSocketServer } from './server/sockets/index.ts';
 import { errorMiddleware } from './server/utils/errors.ts';
 
 async function bootstrap() {
@@ -44,6 +50,9 @@ async function bootstrap() {
     helmet({
       contentSecurityPolicy: false,
       crossOriginEmbedderPolicy: false,
+      crossOriginOpenerPolicy: false,
+      crossOriginResourcePolicy: false,
+      xFrameOptions: false,
     })
   );
 
@@ -64,7 +73,10 @@ async function bootstrap() {
       success: true,
       status: 'ok',
       dbConnected: mongoose.connection.readyState === 1,
-      services: getServiceStatus(),
+      services: {
+        ...getServiceStatus(),
+        database: getActiveDbMode(),
+      },
     });
   });
 
@@ -79,6 +91,7 @@ async function bootstrap() {
   });
 
   app.use('/api/auth', authRoutes);
+  app.use('/api/admin', adminRoutes);
   app.use('/api/users', userRoutes);
   app.use('/api/conversations', conversationRoutes);
   app.use('/api/messages', messageRoutes);
@@ -132,9 +145,20 @@ async function bootstrap() {
     validateAiStartupConfig();
   });
 
-  connectDatabase().catch((err) => {
-    console.error('[DB] Initial MongoDB connection failed:', err);
-  });
+  connectDatabase()
+    .then(async () => {
+      await recoverPendingVirtualReplies({
+        io: getIO(),
+        dispatchMessage: createAndDispatchMessage,
+      });
+      startVirtualCharacterInitiativeLoop({
+        getIo: getIO,
+        dispatchMessage: createAndDispatchMessage,
+      });
+    })
+    .catch((err) => {
+      console.error('[DB] Initial MongoDB connection failed:', err);
+    });
 }
 
 bootstrap().catch((err) => {

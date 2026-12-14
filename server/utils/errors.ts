@@ -93,6 +93,31 @@ export function errorMiddleware(
     });
   }
 
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    (('name' in err &&
+      ((err as { name?: string }).name === 'MongooseError' ||
+        (err as { name?: string }).name === 'MongoNetworkError')) ||
+      ('message' in err &&
+        typeof (err as { message?: string }).message === 'string' &&
+        (err as { message: string }).message.includes('buffering timed out')))
+  ) {
+    console.warn('[AI Studio] Database offline — returning mock empty response');
+    if (_req.method === 'GET') {
+      return res.json(
+        _req.path.endsWith('s') || _req.path.endsWith('s/') ? [] : {}
+      );
+    }
+    return res
+      .status(503)
+      .json({
+        success: false,
+        code: 'DATABASE_OFFLINE',
+        message: 'Service temporarily unavailable (database offline)',
+      });
+  }
+
   console.error('[API Error]', err);
   return res.status(500).json({
     success: false,

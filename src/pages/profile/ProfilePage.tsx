@@ -9,6 +9,7 @@ import {
   ScanLine,
   Settings,
   Shield,
+  ShieldCheck,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { AppHeader } from '../../components/AppHeader';
@@ -61,9 +62,17 @@ export function ProfilePage() {
               online={user.onlineStatus}
             />
             <div className="flex-1 text-center sm:text-left min-w-0">
-              <h2 className="text-xl font-bold tracking-tight text-[#FFFFFF] truncate">
-                {user.fullName}
-              </h2>
+              <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap">
+                <h2 className="text-xl font-bold tracking-tight text-[#FFFFFF] truncate">
+                  {user.fullName}
+                </h2>
+                {user.role === 'admin' && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#22C55E]/15 border border-[#22C55E]/40 text-xs font-semibold text-[#22C55E]">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Admin
+                  </span>
+                )}
+              </div>
               <p className="text-sm text-[#999999] mt-0.5">@{user.username}</p>
               {user.phone && (
                 <p className="text-xs font-mono text-[#999999] mt-1">{user.phone}</p>
@@ -93,6 +102,24 @@ export function ProfilePage() {
           </section>
 
           <section className="rounded-2xl bg-[#202020] border border-[#303030] divide-y divide-[#303030] overflow-hidden">
+            {user.role === 'admin' && (
+              <button
+                type="button"
+                onClick={() => navigate('/admin')}
+                className="w-full flex items-center justify-between gap-4 px-5 py-4 hover:bg-[#242424] transition-colors text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5">
+                  <ShieldCheck className="w-5 h-5 text-[#22C55E]" />
+                  <div>
+                    <p className="text-sm font-medium text-[#FFFFFF]">Admin Panel</p>
+                    <p className="text-xs text-[#999999]">
+                      Manage users, admin roles, communities, and system stats
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-[#999999]" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setQrOpen(true)}

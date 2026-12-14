@@ -1,12 +1,20 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useState, useEffect, useRef } from 'react';
+import { ArrowLeftRight, ShieldCheck } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { AppUpdateBanner } from '../components/AppUpdateBanner';
 import { BottomNavigation } from '../components/BottomNavigation';
 import { OfflineBanner } from '../components/OfflineBanner';
 import { Sidebar } from '../components/Sidebar';
+import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
+import { authApi, extractApiError, setStoredAuthToken } from '../services/api';
 
 export function AppLayout({ children }: { children: React.ReactNode }) {
   const location = useLocation();
+  const navigate = useNavigate();
+  const { user, setAuthenticatedUser } = useAuth();
+  const { showToast } = useToast();
+  const [returningToAdmin, setReturningToAdmin] = useState(false);
   const [mobileViewport, setMobileViewport] = useState<{
     height: number | null;
     offsetTop: number;
@@ -126,6 +134,43 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
       >
         <AppUpdateBanner />
         <OfflineBanner />
+        {user?.impersonatedBy && (
+          <div className="bg-[#202020] border-b border-[#22C55E]/40 px-4 py-2 flex items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-2 min-w-0 text-xs">
+              <ShieldCheck className="w-4 h-4 text-[#22C55E] shrink-0" />
+              <span className="text-[#999999] truncate">
+                Viewing character account:{' '}
+                <strong className="text-[#FFFFFF]">
+                  {user.fullName} (@{user.username})
+                </strong>
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={returningToAdmin}
+              onClick={async () => {
+                setReturningToAdmin(true);
+                try {
+                  const res = await authApi.exitImpersonation();
+                  if (res.data?.token) {
+                    setStoredAuthToken(res.data.token);
+                  }
+                  setAuthenticatedUser(res.data.user);
+                  showToast('Returned to Admin account', 'success');
+                  navigate('/admin', { replace: true });
+                } catch (err) {
+                  showToast(extractApiError(err).message, 'error');
+                } finally {
+                  setReturningToAdmin(false);
+                }
+              }}
+              className="h-7 px-3 rounded-lg bg-[#FFFFFF] text-[#181818] text-xs font-semibold flex items-center gap-1.5 hover:bg-[#E8E8E8] transition-colors shrink-0 cursor-pointer disabled:opacity-60"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>{returningToAdmin ? 'Switching...' : 'Return to Admin'}</span>
+            </button>
+          </div>
+        )}
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           {children}
         </div>

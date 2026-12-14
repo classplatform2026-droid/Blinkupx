@@ -14,6 +14,7 @@ import type { Conversation } from '../types';
 import { formatConversationTime } from '../utils/formatters';
 import { DropdownMenu } from './DropdownMenu';
 import { FormattedMessagePreview } from './FormattedMessageText';
+import { TypingDots } from './TypingIndicator';
 import { UserAvatar } from './UserAvatar';
 
 interface ChatListItemProps {
@@ -21,6 +22,7 @@ interface ChatListItemProps {
   active: boolean;
   online: boolean;
   typingText?: string;
+  typingTone?: 'accent' | 'lime';
   onSelect: () => void;
   onAction: (action: 'pin' | 'unpin' | 'mute' | 'unmute' | 'archive' | 'delete') => void;
 }
@@ -30,6 +32,7 @@ export function ChatListItem({
   active,
   online,
   typingText,
+  typingTone = 'accent',
   onSelect,
   onAction,
 }: ChatListItemProps) {
@@ -150,22 +153,28 @@ export function ChatListItem({
                 <p
                   className={`flex items-center gap-1.5 text-xs min-w-0 truncate ${
                     typingText
-                      ? 'text-[#22C55E] font-medium'
+                      ? typingTone === 'lime'
+                        ? 'text-[#A3E635] font-medium'
+                        : 'text-[#22C55E] font-medium'
                       : isMissedForViewer
                         ? 'text-[#E5484D] font-medium'
                         : 'text-[#999999]'
                   }`}
                 >
-                  {!typingText && isCallEvent && (
-                    <span className="shrink-0 inline-flex items-center" aria-hidden="true">
-                      {isMissedForViewer ? (
-                        <PhoneMissed className="w-3.5 h-3.5 text-[#E5484D]" />
-                      ) : isVideoCall ? (
-                        <Video className="w-3.5 h-3.5 text-[#999999]" />
-                      ) : (
-                        <Phone className="w-3.5 h-3.5 text-[#999999]" />
-                      )}
-                    </span>
+                  {typingText ? (
+                    <TypingDots size="xs" tone={typingTone} className="shrink-0" />
+                  ) : (
+                    isCallEvent && (
+                      <span className="shrink-0 inline-flex items-center" aria-hidden="true">
+                        {isMissedForViewer ? (
+                          <PhoneMissed className="w-3.5 h-3.5 text-[#E5484D]" />
+                        ) : isVideoCall ? (
+                          <Video className="w-3.5 h-3.5 text-[#999999]" />
+                        ) : (
+                          <Phone className="w-3.5 h-3.5 text-[#999999]" />
+                        )}
+                      </span>
+                    )
                   )}
                   <span className="truncate">
                     {!typingText && !isCallEvent && rawContent ? (

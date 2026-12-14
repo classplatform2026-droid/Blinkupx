@@ -1,5 +1,7 @@
 import axios from 'axios';
 import type {
+  AdminCommunityItem,
+  AdminOverviewStats,
   CallHistoryItem,
   CallSessionSnapshot,
   CallTokenResponse,
@@ -19,6 +21,9 @@ import type {
   UserNotificationSettings,
   UserPrivacySettings,
   UserSettings,
+  VirtualCharacter,
+  VirtualCharacterInsights,
+  VirtualCharacterLifeState,
 } from '../types';
 
 const AUTH_TOKEN_KEY = 'blinkupz_token';
@@ -204,6 +209,14 @@ export const authApi = {
   },
   logout: async () => {
     const res = await api.post('/auth/logout');
+    return res.data;
+  },
+  exitImpersonation: async () => {
+    const res = await api.post<{
+      success: boolean;
+      message: string;
+      data: { user: User; token: string };
+    }>('/auth/exit-impersonation');
     return res.data;
   },
 };
@@ -767,3 +780,151 @@ export const mediaApi = {
     }
   },
 };
+
+export const adminApi = {
+  getOverview: async () => {
+    const res = await api.get<{
+      success: boolean;
+      data: { stats: AdminOverviewStats };
+    }>('/admin/overview');
+    return res.data.data;
+  },
+  listUsers: async (q = '') => {
+    const res = await api.get<{ success: boolean; data: User[] }>('/admin/users', {
+      params: q ? { q } : undefined,
+    });
+    return res.data.data;
+  },
+  updateUser: async (
+    id: string,
+    payload: { role?: 'user' | 'admin'; isVerified?: boolean }
+  ) => {
+    const res = await api.patch<{
+      success: boolean;
+      message: string;
+      data: User;
+    }>(`/admin/users/${encodeURIComponent(id)}`, payload);
+    return res.data;
+  },
+  deleteUser: async (id: string) => {
+    const res = await api.delete<{ success: boolean; message: string }>(
+      `/admin/users/${encodeURIComponent(id)}`
+    );
+    return res.data;
+  },
+  listCommunities: async () => {
+    const res = await api.get<{
+      success: boolean;
+      data: AdminCommunityItem[];
+    }>('/admin/communities');
+    return res.data.data;
+  },
+  deleteCommunity: async (id: string) => {
+    const res = await api.delete<{ success: boolean; message: string }>(
+      `/admin/communities/${encodeURIComponent(id)}`
+    );
+    return res.data;
+  },
+  listVirtualCharacters: async () => {
+    const res = await api.get<{
+      success: boolean;
+      data: VirtualCharacter[];
+    }>('/admin/virtual-characters');
+    return res.data.data;
+  },
+  createVirtualCharacter: async (payload: {
+    fullName: string;
+    username?: string;
+    bio?: string;
+    avatar?: string;
+    personality: string;
+    apiKey?: string;
+    autoEngage?: boolean;
+    realisticSchedule?: boolean;
+    timezoneOffsetMinutes?: number;
+  }) => {
+    const res = await api.post<{
+      success: boolean;
+      message: string;
+      data: VirtualCharacter;
+    }>('/admin/virtual-characters', payload);
+    return res.data;
+  },
+  updateVirtualCharacter: async (
+    id: string,
+    payload: {
+      fullName?: string;
+      username?: string;
+      bio?: string;
+      avatar?: string;
+      personality?: string;
+      apiKey?: string;
+      clearApiKey?: boolean;
+      isActive?: boolean;
+      autoEngage?: boolean;
+      realisticSchedule?: boolean;
+      timezoneOffsetMinutes?: number;
+    }
+  ) => {
+    const res = await api.patch<{
+      success: boolean;
+      message: string;
+      data: VirtualCharacter;
+    }>(`/admin/virtual-characters/${encodeURIComponent(id)}`, payload);
+    return res.data;
+  },
+  deleteVirtualCharacter: async (id: string) => {
+    const res = await api.delete<{ success: boolean; message: string }>(
+      `/admin/virtual-characters/${encodeURIComponent(id)}`
+    );
+    return res.data;
+  },
+  connectVirtualCharacterToUser: async (
+    id: string,
+    payload: { targetUserId: string; customStarter?: string }
+  ) => {
+    const res = await api.post<{
+      success: boolean;
+      message: string;
+      data: { conversationId: string; messageSent: string };
+    }>(`/admin/virtual-characters/${encodeURIComponent(id)}/connect-user`, payload);
+    return res.data;
+  },
+  joinVirtualCharacterToCommunity: async (id: string, communityId: string) => {
+    const res = await api.post<{ success: boolean; message: string }>(
+      `/admin/virtual-characters/${encodeURIComponent(id)}/join-community`,
+      { communityId }
+    );
+    return res.data;
+  },
+  enterVirtualCharacterAccount: async (id: string) => {
+    const res = await api.post<{
+      success: boolean;
+      message: string;
+      data: { user: User; token: string };
+    }>(`/admin/virtual-characters/${encodeURIComponent(id)}/enter`);
+    return res.data;
+  },
+  getVirtualCharacterInsights: async (id: string) => {
+    const res = await api.get<{
+      success: boolean;
+      data: VirtualCharacterInsights;
+    }>(`/admin/virtual-characters/${encodeURIComponent(id)}/insights`);
+    return res.data.data;
+  },
+  refreshVirtualCharacterLife: async (id: string) => {
+    const res = await api.post<{
+      success: boolean;
+      message: string;
+      data: { lifeState: VirtualCharacterLifeState | null };
+    }>(`/admin/virtual-characters/${encodeURIComponent(id)}/life-refresh`);
+    return res.data;
+  },
+  clearVirtualCharacterMemory: async (id: string, peerUserId: string) => {
+    const res = await api.delete<{ success: boolean; message: string }>(
+      `/admin/virtual-characters/${encodeURIComponent(id)}/memories/${encodeURIComponent(peerUserId)}`
+    );
+    return res.data;
+  },
+};
+

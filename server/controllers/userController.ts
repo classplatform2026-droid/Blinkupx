@@ -25,7 +25,7 @@ export async function getMe(req: AuthenticatedRequest, res: Response) {
   res.json({
     success: true,
     data: {
-      user: serializeUser(req.user),
+      user: serializeUser(req.user, { impersonatedBy: req.impersonatedBy || null }),
       services: getServiceStatus(),
     },
   });

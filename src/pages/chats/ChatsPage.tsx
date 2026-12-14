@@ -13,6 +13,7 @@ import { BrandMark } from '../../components/BrandMark';
 import { ChatListItem } from '../../components/ChatListItem';
 import { DropdownMenu } from '../../components/DropdownMenu';
 import { EmptyState, ErrorState, LoadingState } from '../../components/States';
+import { formatTypingLabel } from '../../components/TypingIndicator';
 import { useAuth } from '../../context/AuthContext';
 import { useSocket } from '../../context/SocketContext';
 import { useToast } from '../../context/ToastContext';
@@ -289,11 +290,22 @@ export function ChatsPage() {
             conversations.map((conv) => {
               const typingList = typingMap[conv.id] || [];
               const aiStatus = aiStatusMap[conv.id];
+              const resolvedTypers = typingList.map((entry) => {
+                const participant = conv.participants.find(
+                  (p) => p.userId === entry.userId
+                );
+                return {
+                  userId: entry.userId,
+                  username: entry.username,
+                  fullName: entry.fullName || participant?.user?.fullName,
+                  avatar: participant?.user?.avatar || undefined,
+                };
+              });
               const typingText =
                 aiStatus?.status === 'thinking'
-                  ? 'Blink is thinking...'
-                  : typingList.length > 0
-                    ? `${typingList[0].username} is typing...`
+                  ? 'Blink is thinking'
+                  : resolvedTypers.length > 0
+                    ? formatTypingLabel(resolvedTypers, conv.type !== 'direct')
                     : undefined;
 
               return (
@@ -303,6 +315,7 @@ export function ChatsPage() {
                   active={conversationId === conv.id}
                   online={getOnlineStatus(conv)}
                   typingText={typingText}
+                  typingTone={aiStatus?.status === 'thinking' ? 'lime' : 'accent'}
                   onSelect={() => navigate(`/chats/${conv.id}`)}
                   onAction={(action) => handleConversationAction(conv.id, action)}
                 />

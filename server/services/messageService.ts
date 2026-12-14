@@ -23,6 +23,7 @@ import {
   isAiMessageLike,
 } from './ai/blinkIdentity.ts';
 import { maybeTriggerBlinkReply } from './ai/blinkRouter.ts';
+import { maybeTriggerVirtualCharacterReplies } from './virtualCharacterService.ts';
 import { AppError } from '../utils/errors.ts';
 import { extractAndFetchLinkPreviews, extractUrlStubs } from '../utils/linkPreview.ts';
 import { resolveUserSettings } from '../utils/serializers.ts';
@@ -394,7 +395,7 @@ export async function createAndDispatchMessage(params: {
         .select('settings blockedUsers')
         .lean(),
       User.findById(userId)
-        .select('fullName avatar blockedUsers settings.privacy.profilePhoto')
+        .select('fullName avatar blockedUsers settings.privacy.profilePhoto isVirtualCharacter')
         .lean(),
     ]);
 
@@ -514,6 +515,25 @@ export async function createAndDispatchMessage(params: {
       console.error('[BlinkAI] Unexpected async trigger failure:', err);
     });
   }
+
+  // Trigger virtual character replies if any active virtual character is in this chat
+  void (async () => {
+    const senderRecord = await User.findById(userId)
+      .select('isVirtualCharacter')
+      .lean();
+    await maybeTriggerVirtualCharacterReplies({
+      conversation: conv,
+      triggerMessage: msg,
+      senderUserId: userId,
+      senderIsVirtual: Boolean(senderRecord?.isVirtualCharacter),
+      directlyMentionedIds,
+      mentionsEveryone,
+      io,
+      dispatchMessage: createAndDispatchMessage,
+    });
+  })().catch((err) => {
+    console.error('[VirtualCharacter] Async reply trigger error:', err);
+  });
 
   return {
     message: serialized,

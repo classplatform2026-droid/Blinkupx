@@ -9,19 +9,27 @@ export const AUTH_COOKIE_NAME = 'blinkupz_token';
 export interface JwtPayload {
   sub: string;
   username: string;
+  impersonatedBy?: string;
 }
 
 export interface AuthenticatedRequest extends Request {
   user?: IUser;
   userId?: string;
+  impersonatedBy?: string;
 }
 
-export function signAuthToken(user: { _id: { toString(): string }; username: string }): string {
-  return jwt.sign(
-    { sub: user._id.toString(), username: user.username },
-    env.jwtSecret,
-    { expiresIn: env.jwtExpiresIn as jwt.SignOptions['expiresIn'] }
-  );
+export function signAuthToken(
+  user: { _id: { toString(): string }; username: string },
+  options?: { impersonatedBy?: string }
+): string {
+  const payload: JwtPayload = {
+    sub: user._id.toString(),
+    username: user.username,
+    ...(options?.impersonatedBy ? { impersonatedBy: options.impersonatedBy } : {}),
+  };
+  return jwt.sign(payload, env.jwtSecret, {
+    expiresIn: env.jwtExpiresIn as jwt.SignOptions['expiresIn'],
+  });
 }
 
 const PASSWORD_RESET_SECRET = `${env.jwtSecret}:password-reset`;
@@ -117,6 +125,9 @@ export async function requireAuth(
 
     req.user = user;
     req.userId = user._id.toString();
+    if (decoded.impersonatedBy) {
+      req.impersonatedBy = decoded.impersonatedBy;
+    }
     next();
   } catch (err) {
     if (err instanceof AppError) {
@@ -147,3 +158,15 @@ export async function optionalAuth(
   }
   next();
 }
+
+export function requireAdmin(
+  req: AuthenticatedRequest,
+  _res: Response,
+  next: NextFunction
+) {
+  if (!req.user || req.user.role !== 'admin') {
+    return next(new AppError('Administrator access required.', 403, 'FORBIDDEN'));
+  }
+  return next();
+}
+

@@ -27,6 +27,12 @@ import { Modal } from '../../components/Modal';
 import { PrimaryButton } from '../../components/PrimaryButton';
 import { SharedMediaPanel } from '../../components/SharedMediaPanel';
 import { EmptyState, ErrorState, LoadingState } from '../../components/States';
+import {
+  ChatTypingBubble,
+  TypingDots,
+  formatTypingLabel,
+  type TypingParticipantInfo,
+} from '../../components/TypingIndicator';
 import { UserAvatar } from '../../components/UserAvatar';
 import { useAuth } from '../../context/AuthContext';
 import { useCall } from '../../context/CallContext';
@@ -106,6 +112,7 @@ export function MessageScreen({ conversationId }: { conversationId: string }) {
     contentWrapperRef,
     bottomRef,
     scrollToBottom,
+    checkIsNearBottom,
     handleScroll,
     loadOlder,
     hydrateCachedThread,
@@ -583,6 +590,15 @@ export function MessageScreen({ conversationId }: { conversationId: string }) {
     }
   };
 
+  const activeTypingCount = (typingMap[conversationId] || []).length;
+  useEffect(() => {
+    if (activeTypingCount > 0 && !hasNewerMessages && checkIsNearBottom()) {
+      requestAnimationFrame(() => {
+        scrollToBottom('smooth');
+      });
+    }
+  }, [activeTypingCount, hasNewerMessages, checkIsNearBottom, scrollToBottom]);
+
   if (loading) {
     return (
       <div className="flex-1 flex flex-col h-full bg-[#181818]">
@@ -632,17 +648,30 @@ export function MessageScreen({ conversationId }: { conversationId: string }) {
   );
 
   const typingList = isBlockedPair ? [] : typingMap[conversationId] || [];
+  const resolvedTypers: TypingParticipantInfo[] = typingList.map((entry) => {
+    const participant = conversation.participants.find(
+      (p) => p.userId === entry.userId
+    );
+    return {
+      userId: entry.userId,
+      username: entry.username,
+      fullName:
+        entry.fullName ||
+        participant?.user?.fullName ||
+        (conversation.type === 'direct' ? conversation.name : undefined),
+      avatar:
+        participant?.user?.avatar ||
+        (conversation.type === 'direct' ? conversation.avatar : undefined),
+    };
+  });
   const aiStatus = isBlockedPair ? undefined : aiStatusMap[conversationId];
   let subtitle = '';
   if (isBlockedPair) {
     subtitle = conversation.isBlockedByMe ? 'Blocked' : 'Messaging unavailable';
   } else if (aiStatus?.status === 'thinking') {
-    subtitle = 'Blink is thinking...';
-  } else if (typingList.length > 0) {
-    subtitle =
-      conversation.type === 'direct'
-        ? 'typing...'
-        : `${typingList.map((t) => t.username).join(', ')} typing...`;
+    subtitle = 'Blink is thinking';
+  } else if (resolvedTypers.length > 0) {
+    subtitle = formatTypingLabel(resolvedTypers, conversation.type !== 'direct');
   } else if (conversation.type === 'direct') {
     subtitle = peerOnline
       ? 'Online'
@@ -718,15 +747,21 @@ export function MessageScreen({ conversationId }: { conversationId: string }) {
               {conversation.name}
             </h2>
             <p
-              className={`text-xs truncate ${
+              className={`text-xs truncate flex items-center gap-1.5 ${
                 aiStatus?.status === 'thinking'
                   ? 'text-[#A3E635]'
-                  : typingList.length > 0 || peerOnline
+                  : resolvedTypers.length > 0 || peerOnline
                     ? 'text-[#22C55E]'
                     : 'text-[#999999]'
               }`}
             >
-              {subtitle}
+              {aiStatus?.status === 'thinking' && (
+                <TypingDots size="xs" tone="lime" className="shrink-0" />
+              )}
+              {aiStatus?.status !== 'thinking' && resolvedTypers.length > 0 && (
+                <TypingDots size="xs" tone="accent" className="shrink-0" />
+              )}
+              <span className="truncate">{subtitle}</span>
             </p>
           </div>
         </div>
@@ -1071,6 +1106,13 @@ export function MessageScreen({ conversationId }: { conversationId: string }) {
                   {aiStatus.message || "Blink couldn't respond. Please try again."}
                 </span>
               </div>
+            )}
+            {!hasNewerMessages && resolvedTypers.length > 0 && (
+              <ChatTypingBubble
+                typers={resolvedTypers}
+                isGroup={conversation.type !== 'direct'}
+                compact={user?.settings?.density === 'compact'}
+              />
             )}
             <div ref={bottomRef} />
           </div>

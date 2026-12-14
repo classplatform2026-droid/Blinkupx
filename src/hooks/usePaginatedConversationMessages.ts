@@ -559,6 +559,7 @@ export function usePaginatedConversationMessages({
     contentWrapperRef,
     bottomRef,
     scrollToBottom,
+    checkIsNearBottom,
     handleScroll,
     loadOlder,
     hydrateCachedThread,

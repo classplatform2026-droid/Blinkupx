@@ -44,7 +44,10 @@ export function resolveUserSettings(raw?: Partial<IUserSettings> | null): IUserS
   };
 }
 
-export function serializeUser(user: IUser) {
+export function serializeUser(
+  user: IUser,
+  extra?: { impersonatedBy?: string | null }
+) {
   return {
     id: user._id.toString(),
     fullName: user.fullName,
@@ -53,6 +56,9 @@ export function serializeUser(user: IUser) {
     email: user.email || '',
     avatar: user.avatar,
     bio: user.bio,
+    role: user.role || 'user',
+    isVirtualCharacter: Boolean(user.isVirtualCharacter),
+    ...(extra?.impersonatedBy ? { impersonatedBy: extra.impersonatedBy } : {}),
     isVerified: user.isVerified,
     onlineStatus: user.onlineStatus,
     lastSeen: user.lastSeen,

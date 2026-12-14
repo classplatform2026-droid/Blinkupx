@@ -58,6 +58,9 @@ export interface User {
   email?: string;
   avatar: string;
   bio: string;
+  role?: 'user' | 'admin';
+  isVirtualCharacter?: boolean;
+  impersonatedBy?: string;
   isVerified?: boolean;
   onlineStatus: boolean;
   lastSeen: string | null;
@@ -471,3 +474,88 @@ export interface MyQrCodeData {
   qrSvg: string;
   qrDataUrl: string;
 }
+
+export interface AdminOverviewStats {
+  totalUsers: number;
+  verifiedUsers: number;
+  onlineUsers: number;
+  adminCount: number;
+  virtualCharacterCount?: number;
+  totalCommunities: number;
+  totalConversations: number;
+  totalMessages: number;
+}
+
+export interface AdminCommunityItem {
+  id: string;
+  name: string;
+  description: string;
+  privacy: 'public' | 'private';
+  memberCount: number;
+  pendingCount: number;
+  owner: {
+    id: string;
+    fullName: string;
+    username: string;
+  } | null;
+  createdAt: string;
+}
+
+export interface VirtualCharacter {
+  id: string;
+  fullName: string;
+  username: string;
+  bio: string;
+  avatar: string;
+  onlineStatus: boolean;
+  personality: string;
+  isActive: boolean;
+  autoEngage: boolean;
+  realisticSchedule?: boolean;
+  timezoneOffsetMinutes?: number;
+  hasApiKey: boolean;
+  apiKeyMasked: string;
+  conversationCount: number;
+  createdAt: string;
+}
+
+export interface VirtualCharacterLifeState {
+  localDateKey: string;
+  mood: string;
+  moodReason: string;
+  currentActivity: string;
+  lastUpdatedBlock: string;
+  dailyArc: {
+    morning: string;
+    afternoon: string;
+    evening: string;
+    lateNight: string;
+  };
+}
+
+export interface VirtualCharacterMemoryFact {
+  fact: string;
+  category: string;
+  updatedAt: string;
+}
+
+export interface VirtualCharacterPeerMemory {
+  id: string;
+  peerUserId: string;
+  peerFullName: string;
+  peerUsername: string;
+  peerAvatar: string;
+  preferredLanguage: 'bangla' | 'banglish' | 'english' | 'mixed';
+  nickname: string;
+  vibeNote: string;
+  interactionCount: number;
+  facts: VirtualCharacterMemoryFact[];
+  updatedAt: string;
+}
+
+export interface VirtualCharacterInsights {
+  lifeState: VirtualCharacterLifeState | null;
+  memories: VirtualCharacterPeerMemory[];
+}
+
+

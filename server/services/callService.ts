@@ -10,8 +10,13 @@ import { Message, type CallEventStatus } from '../models/Message.ts';
 import { User, type IUser } from '../models/User.ts';
 import { AppError } from '../utils/errors.ts';
 import { resolveUserSettings } from '../utils/serializers.ts';
-import { serializeMessage } from './messageService.ts';
+import { createAndDispatchMessage, serializeMessage } from './messageService.ts';
 import { dispatchIncomingCallPushNotifications } from './pushService.ts';
+import {
+  cancelVirtualCharacterCallResponse,
+  hasPendingVirtualCall,
+  scheduleVirtualCharacterCallResponse,
+} from './virtualCharacterCallService.ts';
 import {
   canViewPrivacyField,
   getBlockRelationship,
@@ -716,14 +721,6 @@ export async function initiateCall(params: {
 }): Promise<SerializedCallSessionForUser> {
   const { callerId, recipientId, callType, conversationId } = params;
 
-  if (!isLiveKitConfigured()) {
-    throw new AppError(
-      'Voice and video calling requires LiveKit configuration on the server.',
-      503,
-      'LIVEKIT_NOT_CONFIGURED'
-    );
-  }
-
   if (!Types.ObjectId.isValid(callerId) || !Types.ObjectId.isValid(recipientId)) {
     throw new AppError('Invalid participant identifier.', 400, 'INVALID_PARTICIPANT');
   }
@@ -744,7 +741,7 @@ export async function initiateCall(params: {
 
   const [callerUser, recipientUser] = await Promise.all([
     User.findById(callerId),
-    User.findById(recipientId),
+    User.findById(recipientId).select('+virtualConfig.apiKey'),
   ]);
 
   if (!callerUser || !callerUser.isVerified) {
@@ -752,6 +749,14 @@ export async function initiateCall(params: {
   }
   if (!recipientUser || !recipientUser.isVerified) {
     throw new AppError('Recipient user was not found.', 404, 'USER_NOT_FOUND');
+  }
+
+  if (!isLiveKitConfigured() && !recipientUser.isVirtualCharacter) {
+    throw new AppError(
+      'Voice and video calling requires LiveKit configuration on the server.',
+      503,
+      'LIVEKIT_NOT_CONFIGURED'
+    );
   }
 
   const rel = await getBlockRelationship(callerId, recipientId);
@@ -959,6 +964,40 @@ export async function initiateCall(params: {
     pushFallbackTimers.set(callId, fallbackTimer);
   }
 
+  if (recipientUser.isVirtualCharacter) {
+    scheduleVirtualCharacterCallResponse({
+      callId: session.callId,
+      callerId: session.callerId,
+      callerFullName: callerUser.fullName,
+      recipientUser,
+      callType: session.callType,
+      conversationId: session.conversationId,
+      io: ioRef,
+      onAcknowledgeRinging: () => {
+        acknowledgeRinging({ userId: recipientId, callId: session.callId });
+      },
+      onRejectCall: async (reason: string) => {
+        await rejectCall({ userId: recipientId, callId: session.callId, reason });
+      },
+      onMissCall: async (reason: string) => {
+        const curr = activeCalls.get(session.callId);
+        if (curr && (curr.state === 'initiating' || curr.state === 'ringing')) {
+          await finalizeSession({
+            session: curr,
+            terminalState: 'missed',
+            callerStatus: 'missed',
+            receiverStatus: 'missed',
+            callerDirection: 'outgoing',
+            receiverDirection: 'missed',
+            reason,
+            eventNames: ['call:missed', 'call:ended'],
+          });
+        }
+      },
+      dispatchMessage: createAndDispatchMessage,
+    });
+  }
+
   return serializeSessionFor(session, callerId);
 }
 
@@ -1142,6 +1181,10 @@ export async function cancelCall(params: {
   }
   if (session.state !== 'initiating' && session.state !== 'ringing') {
     throw new AppError('Call has already been answered or ended.', 409, 'INVALID_CALL_STATE');
+  }
+
+  if (hasPendingVirtualCall(session.callId)) {
+    cancelVirtualCharacterCallResponse(session.callId);
   }
 
   await finalizeSession({

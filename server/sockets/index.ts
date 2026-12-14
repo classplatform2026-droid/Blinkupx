@@ -178,7 +178,7 @@ export async function emitPresenceToAuthorizedViewers(targetUserId: string): Pro
 export function initSocketServer(httpServer: HttpServer): Server {
   const io = new Server(httpServer, {
     cors: {
-      origin: env.clientUrl ? [env.clientUrl, 'http://localhost:3000'] : true,
+      origin: true,
       credentials: true,
     },
     transports: ['websocket', 'polling'],
@@ -315,6 +315,7 @@ export function initSocketServer(httpServer: HttpServer): Server {
         conversationId: payload.conversationId,
         userId,
         username: socket.data.username,
+        fullName: socket.data.fullName,
       });
     });
 

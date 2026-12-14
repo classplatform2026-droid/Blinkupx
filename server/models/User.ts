@@ -2,6 +2,16 @@ import mongoose, { type Document, Schema, type Types } from 'mongoose';
 
 export type PrivacyVisibility = 'everyone' | 'contacts' | 'nobody';
 export type NotificationSoundTone = 'chime' | 'ping' | 'pop' | 'soft';
+export type UserRole = 'user' | 'admin';
+
+export interface IVirtualCharacterConfig {
+  personality: string;
+  apiKey: string;
+  isActive: boolean;
+  autoEngage: boolean;
+  realisticSchedule?: boolean;
+  timezoneOffsetMinutes?: number;
+}
 
 export interface IUserPrivacySettings {
   lastSeen: PrivacyVisibility;
@@ -45,6 +55,9 @@ export interface IUser extends Document {
   passwordHash: string;
   avatar: string;
   bio: string;
+  role: UserRole;
+  isVirtualCharacter?: boolean;
+  virtualConfig?: IVirtualCharacterConfig;
   isVerified: boolean;
   onlineStatus: boolean;
   lastSeen: Date;
@@ -101,6 +114,44 @@ const userSchema = new Schema<IUser>(
       default: '',
       maxlength: 200,
       trim: true,
+    },
+    role: {
+      type: String,
+      enum: ['user', 'admin'],
+      default: 'user',
+    },
+    isVirtualCharacter: {
+      type: Boolean,
+      default: false,
+    },
+    virtualConfig: {
+      personality: {
+        type: String,
+        default: '',
+        maxlength: 2000,
+        trim: true,
+      },
+      apiKey: {
+        type: String,
+        default: '',
+        select: false,
+      },
+      isActive: {
+        type: Boolean,
+        default: true,
+      },
+      autoEngage: {
+        type: Boolean,
+        default: true,
+      },
+      realisticSchedule: {
+        type: Boolean,
+        default: false,
+      },
+      timezoneOffsetMinutes: {
+        type: Number,
+        default: 360,
+      },
     },
     isVerified: {
       type: Boolean,

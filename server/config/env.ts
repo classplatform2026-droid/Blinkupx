@@ -63,7 +63,10 @@ const detectedOtpProvider = (
 ).toLowerCase();
 
 export const env = {
-  port: Number(process.env.PORT || 3000),
+  port:
+    process.env.NODE_ENV === 'production'
+      ? Number(process.env.PORT || 3000)
+      : 3000,
   nodeEnv: process.env.NODE_ENV || 'development',
   isProd: process.env.NODE_ENV === 'production',
   clientUrl: process.env.CLIENT_URL || process.env.APP_URL || 'http://localhost:3000',
@@ -95,6 +98,13 @@ export const env = {
     90_000,
     Math.max(15_000, Number(process.env.CALL_RING_TIMEOUT_MS) || 35_000)
   ),
+  admin: {
+    phone: (process.env.ADMIN_PHONE || '01915647290').trim(),
+    email: (process.env.ADMIN_EMAIL || 'saad.admin@blinkupz.app').trim().toLowerCase(),
+    username: (process.env.ADMIN_USERNAME || 'saad_admin').trim().toLowerCase(),
+    fullName: (process.env.ADMIN_FULL_NAME || 'Saad').trim(),
+    password: process.env.ADMIN_PASSWORD || '',
+  },
   otp: {
     provider: detectedOtpProvider,
     resendApiKey: process.env.RESEND_API_KEY || '',
@@ -125,9 +135,9 @@ export const env = {
         .trim()
         .replace(/^["']|["']$/g, '') || 'gemini-4-hydrogen',
     secondaryModel:
-      (process.env.GEMINI_SECONDARY_MODEL || 'gemini-3.1-flash-lite')
+      (process.env.GEMINI_SECONDARY_MODEL || 'gemini-3.5-flash-lite')
         .trim()
-        .replace(/^["']|["']$/g, '') || 'gemini-3.1-flash-lite',
+        .replace(/^["']|["']$/g, '') || 'gemini-3.5-flash-lite',
     requestTimeoutMs: Math.min(
       60_000,
       Math.max(5_000, Number(process.env.GEMINI_REQUEST_TIMEOUT_MS) || 25_000)
