@@ -164,8 +164,9 @@ export function GroupChatPage() {
     }
   }, [socket, convIdForHook]);
 
-  const loadGroupChat = useCallback(async () => {
+  const loadGroupChat = useCallback(async (forceRefresh = false) => {
     if (!communityId) return;
+    const shouldForce = forceRefresh === true;
     setError(null);
     let hydrated = false;
     let skipMessagesFetch = false;
@@ -251,9 +252,21 @@ export function GroupChatPage() {
       const canPreloadWithKnownConv = Boolean(knownConvId);
       const eagerMsgAllowed = !isOffline && (!skipMessagesFetch || Boolean(highlightId));
 
+      const communityKey = queryKeys.community(userId || 'anon', communityId);
+      if (shouldForce) {
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: communityKey }),
+          knownConvId
+            ? qc.invalidateQueries({
+                queryKey: queryKeys.conversation(userId || 'anon', knownConvId),
+              })
+            : Promise.resolve(),
+        ]);
+      }
+
       const [commData, preloadedConv, preloadedMsgs] = await Promise.all([
         qc.fetchQuery({
-          queryKey: queryKeys.community(userId || 'anon', communityId),
+          queryKey: communityKey,
           staleTime: CACHE_TIMES.communityDetail.staleTime,
           queryFn: () => communityApi.getById(communityId),
         }),
@@ -426,9 +439,10 @@ export function GroupChatPage() {
       userId?: string;
     }) => {
       if (payload.conversationId !== convId) return;
+      const idSet = new Set(payload.messageIds);
       setMessages((prev) =>
         prev.map((m) => {
-          if (!payload.messageIds.includes(m.id)) return m;
+          if (!idSet.has(m.id)) return m;
           const nextDeliveredTo =
             payload.userId && !m.deliveredTo.includes(payload.userId)
               ? [...m.deliveredTo, payload.userId]
@@ -448,9 +462,10 @@ export function GroupChatPage() {
       userId: string;
     }) => {
       if (payload.conversationId !== convId) return;
+      const idSet = new Set(payload.messageIds);
       setMessages((prev) =>
         prev.map((m) =>
-          payload.messageIds.includes(m.id)
+          idSet.has(m.id)
             ? {
                 ...m,
                 deliveryStatus: 'read',
@@ -490,12 +505,12 @@ export function GroupChatPage() {
     };
 
     const onMemberChange = () => {
-      loadGroupChat();
+      void loadGroupChat(true);
     };
 
     const onCommunityUpdated = (payload: { communityId?: string }) => {
       if (payload?.communityId === communityId) {
-        loadGroupChat();
+        void loadGroupChat(true);
       }
     };
 

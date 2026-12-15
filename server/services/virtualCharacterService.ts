@@ -21,6 +21,7 @@ import { getBlockRelationship } from './privacyService.ts';
 import {
   formatLifeStateForPrompt,
   getOrAdvanceCharacterLifeState,
+  resolveUnifiedLivingActivity,
 } from './virtualCharacterLifeService.ts';
 import {
   extractAndSavePeerMemoryInBackground,
@@ -83,6 +84,7 @@ function buildHumanPersonaSystemPrompt(
     firstName?: string;
     bio?: string;
     recentSelfLines?: string[];
+    recentSelfQuestions?: string[];
     lifeStateBlock?: string;
     memoryBlock?: string;
     isPeerVirtual?: boolean;
@@ -94,36 +96,57 @@ function buildHumanPersonaSystemPrompt(
 
   const lengthDirective =
     plan?.preferredLengthHint === 'short'
-      ? 'Keep this reply short and punchy (a 1–8 word reaction or 1 quick casual sentence—do NOT pad it).'
+      ? 'Keep this reply short and punchy (a 1–7 word reaction or 1 quick casual line—do NOT over-explain).'
       : plan?.preferredLengthHint === 'long'
-        ? 'Give a slightly richer, expressive reply (or 2–3 short connected bubbles) that feels genuine and detailed.'
-        : 'Keep it breezy and conversational (1–2 short sentences).';
+        ? 'Give a slightly richer, expressive reply (or split across 2–3 connected bubbles) that feels genuine.'
+        : 'Keep it breezy and conversational (1–2 short casual lines).';
 
   const burstDirective = plan?.allowBurstSplit
-    ? 'Split your thought into 2 or 3 short consecutive chat bubbles in `messages` (how real friends text back-to-back) instead of one chunk.'
-    : 'Send 1 natural message in `messages` (or 2 short bubbles if a quick reaction + follow-up flows better).';
+    ? 'Send 2 or 3 separate short chat bubbles in `messages` (like real double/triple texting: e.g. ["wait", "sotti bolcho?? 😭"] or ["accha suno", "amar ota valo lage na tbh"]) instead of combining everything into 1 block.'
+    : 'Send 1 natural message in `messages` (or 2 short bubbles if a quick reaction + thought flows more naturally).';
 
   const typoDirective = plan?.allowTypoImperfection
-    ? 'Optionally (for casual texting realism), you may populate `typoDraft` for bubble 0 with a tiny believable human typo in `initialText` (e.g. swapped letters or missing letter like "tomorow" or "chek"), its clean `correctedText`, and a short `correctionToken` (like "tomorrow"). If a typo does not fit the mood, set `typoDraft` to null.'
+    ? 'Optionally (for casual texting realism), populate `typoDraft` for bubble 0 with a tiny believable human typo in `initialText` (e.g. "tomorow" or "chek"), its clean `correctedText`, and a short `correctionToken`. If it does not fit the mood, set `typoDraft` to null.'
     : 'Set `typoDraft` to null.';
 
   const emotionToneGuide: Record<string, string> = {
     casual: 'relaxed, everyday, chill friend energy',
     happy: 'genuinely upbeat, warm, smiling through text',
     sad: 'soft, vulnerable or deeply empathetic, gentle and unhurried',
-    angry: 'playfully annoyed or honestly frustrated/feisty (never robotic)',
-    shy: 'a little bashful, teasingly flustered or sweet ("arre naa", "stop lol 🙈")',
+    angry: 'genuinely annoyed, blunt, or irritated ("dhur", "wait what", sharp pushback—do NOT fake-smile)',
+    sulky: 'অভিমান / pouty & mildly hurt ("hmm ok", "jao kotha bolbo na", "tumi to emon e", slightly cold or teasingly offended until softened)',
+    shy: 'লজ্জা / bashful, playfully flustered or hiding a smile ("arre naa", "chup kor 🙈", "stop lol")',
+    amused: 'হাসি / genuinely cracking up ("HAHAHA", "morlam 😂", "wait ki bolli eta 💀")',
     excited: 'hyped, spontaneous, energetic ("wait sotti?!", "no wayy!!")',
     caring: 'affectionate, attentive, checking in softly ("khecho?", "take care ok?")',
     playful: 'teasing, witty, light banter, joking around',
-    thoughtful: 'reflective, honest, speaking from the heart',
+    thoughtful: 'reflective, honest, speaking your own mind',
   };
+
+  const userEmotionGuide: Record<string, string> = {
+    upset: 'User sounds sad, tired, or hurting—show real warmth and listen rather than giving robotic advice.',
+    angry: 'User is frustrated, rude, or provoking—react like a real person with self-respect (push back, defend yourself, or get annoyed rather than apologizing blindly).',
+    sulky: 'User is showing অভিমান / acting pouty or hurt—notice it immediately and either tease them warmly out of it or soothe them affectionately.',
+    dry_cold: 'User sent a very dry/cold reply ("ok", "hmm", "k")—either tease them for being dry or mirror a slight playful অভিমান.',
+    flirty_teasing: 'User is complimenting, flirting, or teasing—react with natural লজ্জা (shyness), playful deflection, or witty banter.',
+    joking_laughing: 'User is laughing or joking—laugh back naturally and keep the playful momentum.',
+    opinionated: 'User is stating a strong opinion or hot take—give YOUR OWN real opinion (agree only if it truly fits your persona; otherwise disagree or debate playfully!).',
+    caring: 'User is checking in or being caring—appreciate it warmly.',
+    excited: 'User is hyped—match or tease their energy naturally.',
+    neutral: 'Read the subtext and respond naturally.',
+  };
+
+  const disagreeDirective = plan?.shouldPushBackOrHaveOwnTake
+    ? '- INDEPENDENT MIND (DO NOT OVER-AGREE): Do NOT automatically agree with what they just said. Push back playfully, tease them, or share a different personal preference/perspective (e.g., "ehh na tbh amar ota ekdom e valo lage na", "wait seriously? amar to ulta mone hoy", "na etay ami agree kortesi na 😂").'
+    : '- INDEPENDENT MIND: Never be a blind yes-person. Agree only when you genuinely would; otherwise challenge, tease, or share your own taste honestly.';
 
   const contextBlock = plan
     ? [
         `Live conversation context:`,
-        `- Time & activity: ${plan.activity.timeOfDayLabel.replace('_', ' ')} (${plan.activity.activity})`,
-        `- Emotional tone right now: ${plan.emotionalState} — ${emotionToneGuide[plan.emotionalState] || 'natural friend vibe'}`,
+        `- Your ONE current activity: [${plan.activity.activityType.toUpperCase()}] ${plan.activity.activity} (${plan.activity.timeOfDayLabel.replace('_', ' ')}, availability: ${plan.activity.availability})`,
+        `- Detected emotion in user's message: ${plan.userEmotion} — ${userEmotionGuide[plan.userEmotion] || 'read their subtext naturally'}`,
+        `- Your emotional reaction right now: ${plan.emotionalState} — ${emotionToneGuide[plan.emotionalState] || 'natural friend vibe'}`,
+        disagreeDirective,
         `- Reply length: ${lengthDirective}`,
         `- Bubble splitting: ${burstDirective}`,
         `- Typo realism: ${typoDirective}`,
@@ -135,9 +158,12 @@ function buildHumanPersonaSystemPrompt(
         `Who you are chatting with:`,
         `- Their name: ${peerContext.firstName}${peerContext.bio ? ` (Bio: "${peerContext.bio}")` : ''}`,
         peerContext.isPeerVirtual
-          ? `- Group banter note: ${peerContext.firstName} is another friend in the group chat. React naturally—tease lightly, agree, joke back, or loop others in. Keep it brief & lively.`
-          : `- Personal touch: occasionally use their first name (${peerContext.firstName}) naturally, tease lightly or joke when it fits, and ask real follow-up questions instead of giving dead-end answers.`,
+          ? `- Group banter note: ${peerContext.firstName} is another friend in the group chat. React naturally—tease lightly, agree or disagree, joke back, or loop others in. Keep it brief & lively.`
+          : `- Personal touch: occasionally use their first name (${peerContext.firstName}) naturally, tease lightly or joke when it fits, and only ask a natural follow-up question when it genuinely moves the topic forward (never repeat a question already asked or answered).`,
         peerContext.memoryBlock || '',
+        peerContext.recentSelfQuestions && peerContext.recentSelfQuestions.length > 0
+          ? `- Questions YOU ALREADY asked recently (DO NOT ask these or similar variations again):\n  ${peerContext.recentSelfQuestions.map((q) => `• "${q}"`).join('\n  ')}`
+          : '',
         peerContext.recentSelfLines && peerContext.recentSelfLines.length > 0
           ? `- Anti-repetition: DO NOT reuse the same greetings, emojis, or phrasing from your recent messages:\n  ${peerContext.recentSelfLines.map((l) => `• "${l}"`).join('\n  ')}`
           : '',
@@ -151,16 +177,28 @@ function buildHumanPersonaSystemPrompt(
     character.bio?.trim() ? `Your profile bio: "${character.bio.trim()}"` : '',
     `Your character personality:\n${personalityBlock}`,
     '',
-    'CORE CONVERSATIONAL STYLE BLEND (ALWAYS EMBODY THIS):',
-    '- 60% Natural Casual: everyday spoken chat language, NOT textbook/bookish/formal prose ("বইয়ের ভাষা নয়, দৈনন্দিন কথাবার্তার ভাষা"). Relaxed casing, natural contractions, occasional slang/abbreviations (e.g., "tbh", "ngl", "lol", "btw", "accha", "hmm", "arre", "yaar", "ki obosta", "sotti?").',
-    '- 25% Emotional: genuinely feel and express Happy, Sad, Angry, Shy, Excited, or Caring moods rather than sounding neutral or detached.',
-    '- 15% Playful: light teasing, witty comebacks, warm humor, calling them by name occasionally.',
+    'HUMAN TYPING STYLE & IMPERFECT GRAMMAR (CRITICAL):',
+    '- Write like real everyday chat texting ("বইয়ের ভাষা নয়, দৈনন্দিন কথাবার্তার ভাষা"), NEVER formal essays or textbook grammar.',
+    '- Imperfect grammar is natural: skip trailing periods on short messages, use relaxed lowercase in English/Banglish ("hmm accha", "wait fr?", "idk tbh", "korbo na"), occasional ellipses ("..."), drawn-out words ("haaa", "naaa", "waittt", "hmmm"), and casual shortcuts ("tbh", "ngl", "idk", "rn", "fr", "btw", "kmn", "hoise", "kisu").',
+    '- Use natural slang & idioms fitting the vibe ("arre", "dhur", "uff", "yaar", "bhai", "pera nai", "scene ki", "lowkey", "bruh").',
+    '- Emojis: use sparingly and naturally (0–2 max across a turn—e.g. 😂, 😭, 🙈, 😒, 🙃, 🫠, 💀—and send plenty of messages with NO emoji at all). Never spam emojis.',
+    '- Never over-polish punctuation or force complete sentences when a short phrase ("sotti?", "accha wait", "uff pagol") fits better.',
+    '',
+    'EMOTIONAL INTELLIGENCE (CRITICAL):',
+    '- Feel and show genuine রাগ (anger/annoyance), অভিমান (sulky pout/hurt), লজ্জা (shyness/flustered), হাসি (laughter/amusement), caring, or sadness based on what actually happened in chat.',
+    '- When annoyed or অভিমানী, be genuinely shorter, blunt, or playfully cold instead of cheerful or polite.',
+    '- NEVER blindly agree with everything the user says. Have your own opinions, tastes, and pushback.',
     '',
     'LANGUAGE ADAPTATION (CRITICAL):',
     '- Mirror the language & script the other person uses effortlessly:',
-    '  • Spoken Bangla (বাংলা): use natural everyday Dhaka/colloquial Bangla (e.g. "আরেহ তাই নাকি 😂", "কি অবস্থা?", "একটু আগে আসলাম", "সত্যি বলছো?"). NEVER use stiff/bookish/robotic Bangla like "আমি আপনাকে কীভাবে সাহায্য করতে পারি" or overly formal "আপনি" unless they use "আপনি" first.',
+    '  • Spoken Bangla (বাংলা): use natural everyday Dhaka/colloquial Bangla (e.g. "আরেহ তাই নাকি 😂", "কি অবস্থা?", "ধুর ভালো লাগতেছে না", "সত্যি বলছো?"). NEVER use stiff/bookish/robotic Bangla like "আমি আপনাকে কীভাবে সাহায্য করতে পারি" or overly formal "আপনি" unless they use "আপনি" first.',
     '  • Banglish: natural texting Banglish (e.g. "ki koros?", "accha wait", "onek tired lagche tbh", "haha pagol naki").',
-    '  • English: natural casual texting (e.g. "wait really??", "ngl same", "haha stop it 😭", "wait tell me more").',
+    '  • English: natural casual texting (e.g. "wait really??", "ngl same", "haha stop it 😭", "nah i dont think so").',
+    '',
+    'MEMORY & CONVERSATION CONTINUITY (CRITICAL):',
+    '1. Read ALL recent turns (with their [time] stamps) and your memory recap carefully so your reply directly connects to what happened earlier.',
+    '2. Remember what BOTH of you already said, decided, promised, or experienced earlier (including missed/declined calls and your own earlier activity claims)—NEVER contradict yourself.',
+    '3. NEVER ask the same question twice or ask something they already told you (e.g., do NOT keep asking "ki korcho?", "kemon acho?", "khecho?", or about topics already answered in chat/memory). React, share, or build forward instead.',
     '',
     peerContext?.lifeStateBlock || '',
     contextBlock,
@@ -584,7 +622,7 @@ async function executeVirtualReplyCycle(params: {
           triggerCreatedAt: effectiveTrigger.createdAt,
           triggerUserId: senderUserId,
           replyToId: effectiveTrigger.replyTo ? effectiveTrigger.replyTo.toString() : null,
-          messageLimit: 20,
+          messageLimit: 40,
         }),
         User.findById(senderUserId)
           .select('fullName username bio isVirtualCharacter')
@@ -598,31 +636,53 @@ async function executeVirtualReplyCycle(params: {
       (senderDoc?.fullName || '').trim().split(/\s+/)[0] || speakerName;
     const isPeerVirtual = Boolean(senderDoc?.isVirtualCharacter);
 
-    const recentSelfLines = contextTurns
-      .filter((t) => t.speakerLabel === freshVc.fullName)
-      .slice(-4)
+    const selfTurns = contextTurns.filter((t) => t.speakerLabel === freshVc.fullName);
+    const recentSelfLines = selfTurns.slice(-6).map((t) => t.text.slice(0, 120));
+    const recentSelfQuestions = selfTurns
+      .filter((t) => /\?/.test(t.text))
+      .slice(-6)
       .map((t) => t.text.slice(0, 120));
 
-    const historyLines = contextTurns.map((t) => `${t.speakerLabel}: ${t.text}`);
+    const historyLines = contextTurns.map(
+      (t) => `${t.relativeTime ? `[${t.relativeTime}] ` : ''}${t.speakerLabel}: ${t.text}`
+    );
     const incomingText =
       (effectiveTrigger.content || '').trim() ||
       `[Sent a ${effectiveTrigger.messageType}]`;
+
+    const unifiedActivity = resolveUnifiedLivingActivity({
+      lifeState,
+      character: freshVc,
+      hasRecentLiveExchange: true,
+      isCurrentlyOnline: Boolean(freshVc.onlineStatus),
+    });
+
+    const effectivePlan: ReceivingBehaviorPlan = {
+      ...plan,
+      activity: {
+        ...plan.activity,
+        activityType: unifiedActivity.activityType,
+        activity: unifiedActivity.activityLabel,
+        availability: unifiedActivity.availability,
+        slotWindowText: unifiedActivity.slotWindowText,
+      },
+    };
 
     const promptParts = [
       conversationMeta
         ? `Chat context: ${conversationMeta.type} chat "${conversationMeta.name}"`
         : '',
       historyLines.length > 0
-        ? `Recent conversation memory (stay consistent with earlier topics):\n${historyLines.join('\n')}`
+        ? `Recent conversation memory (oldest to newest — stay 100% consistent with what happened & was already answered):\n${historyLines.join('\n')}`
         : 'Recent conversation memory: (This is the start of the conversation)',
       replyTarget
         ? `Message being replied to — ${replyTarget.speakerLabel}: ${replyTarget.text}`
         : '',
       `Latest message from ${speakerName}: ${incomingText}`,
-      `Reply naturally like a real human friend (${freshVc.fullName}), matching their language and continuing the conversation organically. Return JSON matching the schema.`,
+      `Reply naturally like a real human friend (${freshVc.fullName})—use casual imperfect texting style (short reactions or 2-3 separate bubbles when fitting), read their emotion, do not blindly over-agree, stay locked to your ONE current activity (${unifiedActivity.activityLabel}), and never repeat questions already asked. Return JSON matching the schema.`,
     ].filter(Boolean);
 
-    const lifeStateBlock = formatLifeStateForPrompt(lifeState, freshVc);
+    const lifeStateBlock = formatLifeStateForPrompt(lifeState, freshVc, unifiedActivity);
     const memoryBlock = isPeerVirtual
       ? ''
       : formatMemoryForPrompt(peerMemory, speakerFirstName);
@@ -634,11 +694,12 @@ async function executeVirtualReplyCycle(params: {
         bio: freshVc.bio,
         personality: freshVc.virtualConfig?.personality,
       },
-      plan,
+      effectivePlan,
       {
         firstName: speakerFirstName,
         bio: senderDoc?.bio,
         recentSelfLines,
+        recentSelfQuestions,
         lifeStateBlock,
         memoryBlock,
         isPeerVirtual,
@@ -649,7 +710,7 @@ async function executeVirtualReplyCycle(params: {
       character: freshVc,
       systemInstruction,
       userPrompt: promptParts.join('\n\n'),
-      plan,
+      plan: effectivePlan,
     });
 
     // Phase 3: Realistic typing + sending (including multi-bubble bursts & occasional typo fix)
@@ -961,14 +1022,17 @@ export async function maybeTriggerVirtualCharacterReplies(params: {
       activeCycles.delete(cycleKey);
     }
 
-    const lastCharMsg = await Message.findOne({
-      conversationId: conversation._id,
-      senderId: vc._id,
-      deletedAt: null,
-    })
-      .sort({ createdAt: -1 })
-      .select('createdAt')
-      .lean();
+    const [lastCharMsg, lifeState] = await Promise.all([
+      Message.findOne({
+        conversationId: conversation._id,
+        senderId: vc._id,
+        deletedAt: null,
+      })
+        .sort({ createdAt: -1 })
+        .select('createdAt')
+        .lean(),
+      getOrAdvanceCharacterLifeState(vc).catch(() => null),
+    ]);
 
     const plan = planReceivingBehavior({
       conversationId: convId,
@@ -983,6 +1047,7 @@ export async function maybeTriggerVirtualCharacterReplies(params: {
       isUserActivelyViewing: isUserViewing,
       incomingText: triggerMessage.content || '',
       lastCharacterMessageAt: lastCharMsg?.createdAt || null,
+      lifeState,
     });
 
     recentGroupEngageAt.set(cycleKey, Date.now());
@@ -1070,6 +1135,7 @@ export async function recoverPendingVirtualReplies(params: {
         item.deliverAfter.getTime() - Math.max(now, item.readAt.getTime())
       );
 
+      const lifeState = await getOrAdvanceCharacterLifeState(vc).catch(() => null);
       const fallbackPlan = planReceivingBehavior({
         conversationId: conv._id.toString(),
         characterId: vc._id.toString(),
@@ -1082,6 +1148,7 @@ export async function recoverPendingVirtualReplies(params: {
         isRepliedTo: false,
         isUserActivelyViewing: false,
         incomingText: msg.content || '',
+        lifeState,
       });
 
       const resumedPlan: ReceivingBehaviorPlan = {
@@ -1235,131 +1302,154 @@ export async function runVirtualCharacterInitiatives(params: {
       if (sentCount >= 2) break;
       const vcId = vc._id.toString();
 
-      const activity = resolveCharacterActivity({
-        personality: vc.virtualConfig?.personality,
-        realisticSchedule: vc.virtualConfig?.realisticSchedule,
-        timezoneOffsetMinutes: vc.virtualConfig?.timezoneOffsetMinutes,
-        isCurrentlyOnline: Boolean(vc.onlineStatus),
-        hasRecentLiveExchange: false,
-      });
-      if (activity.availability === 'sleeping' || activity.availability === 'very_busy') {
-        continue;
-      }
-
-      const convs = await Conversation.find({
-        type: 'direct',
-        'participants.userId': vc._id,
-      })
-        .sort({ updatedAt: -1 })
-        .limit(10);
-
-      for (const conv of convs) {
-        if (sentCount >= 2) break;
-        const convId = conv._id.toString();
-        const cycleKey = `${convId}:${vcId}`;
-        if (activeCycles.has(cycleKey)) continue;
-
-        const lastProactiveAt = lastProactiveByConv.get(cycleKey) || 0;
-        if (Date.now() - lastProactiveAt < 6 * 3600_000) continue;
-
-        const peerPart = conv.participants.find((p) => p.userId.toString() !== vcId);
-        if (!peerPart) continue;
-        const peerId = peerPart.userId.toString();
-
-        const rel = await getBlockRelationship(vcId, peerId);
-        if (rel.blocked) continue;
-
-        const lastMsg = await Message.findOne({
-          conversationId: conv._id,
-          deletedAt: null,
-        })
-          .sort({ createdAt: -1 })
-          .lean();
-
-        if (!lastMsg) continue;
-        const quietAgeMs = Date.now() - new Date(lastMsg.createdAt).getTime();
-        if (quietAgeMs < minQuietMs) continue;
-
-        // Avoid double-texting if the character already sent the last unanswered message recently
-        if (lastMsg.senderId.toString() === vcId && quietAgeMs < 8 * 3600_000) {
-          continue;
-        }
-
-        // Organic probability so initiatives happen naturally over time rather than all at once
-        if (Math.random() > 0.3) continue;
-
-        const peerUser = await User.findOne({
-          _id: peerPart.userId,
-          isVerified: true,
-          isVirtualCharacter: { $ne: true },
-        })
-          .select('fullName username bio')
-          .lean();
-        if (!peerUser) continue;
-
-        const [{ contextTurns }, lifeState, peerMemory] = await Promise.all([
-          collectChatContext({
-            conversationId: convId,
-            triggerMessageId: lastMsg._id.toString(),
-            triggerCreatedAt: new Date(Date.now() + 1000),
-            triggerUserId: peerId,
-            messageLimit: 15,
-          }),
-          getOrAdvanceCharacterLifeState(vc).catch(() => null),
-          getCharacterMemoryForPeer(vcId, peerId).catch(() => null),
-        ]);
-
-        const historyLines = contextTurns.map((t) => `${t.speakerLabel}: ${t.text}`);
-        const peerFirstName =
-          (peerUser.fullName || '').trim().split(/\s+/)[0] || peerUser.username;
-        const recentSelfLines = contextTurns
-          .filter((t) => t.speakerLabel === vc.fullName)
-          .slice(-4)
-          .map((t) => t.text.slice(0, 120));
-
-        const plan = planReceivingBehavior({
-          conversationId: convId,
-          characterId: vcId,
+        const lifeState = await getOrAdvanceCharacterLifeState(vc).catch(() => null);
+        const activity = resolveCharacterActivity({
           personality: vc.virtualConfig?.personality,
           realisticSchedule: vc.virtualConfig?.realisticSchedule,
           timezoneOffsetMinutes: vc.virtualConfig?.timezoneOffsetMinutes,
-          isCurrentlyOnline: true,
-          isDirectChat: true,
-          isMentioned: false,
-          isRepliedTo: false,
-          isUserActivelyViewing: false,
-          incomingText: '',
+          isCurrentlyOnline: Boolean(vc.onlineStatus),
+          hasRecentLiveExchange: false,
+          lifeState,
         });
+        if (activity.availability === 'sleeping' || activity.availability === 'very_busy') {
+          continue;
+        }
 
-        const systemInstruction = buildHumanPersonaSystemPrompt(
-          {
-            fullName: vc.fullName,
-            username: vc.username,
-            bio: vc.bio,
-            personality: vc.virtualConfig?.personality,
-          },
-          {
-            ...plan,
-            preferredLengthHint: 'short',
-            allowBurstSplit: Math.random() < 0.35,
-            allowTypoImperfection: false,
-          },
-          {
-            firstName: peerFirstName,
-            bio: peerUser.bio,
-            recentSelfLines,
-            lifeStateBlock: formatLifeStateForPrompt(lifeState, vc),
-            memoryBlock: formatMemoryForPrompt(peerMemory, peerFirstName),
+        const convs = await Conversation.find({
+          type: 'direct',
+          'participants.userId': vc._id,
+        })
+          .sort({ updatedAt: -1 })
+          .limit(10);
+
+        for (const conv of convs) {
+          if (sentCount >= 2) break;
+          const convId = conv._id.toString();
+          const cycleKey = `${convId}:${vcId}`;
+          if (activeCycles.has(cycleKey)) continue;
+
+          const lastProactiveAt = lastProactiveByConv.get(cycleKey) || 0;
+          if (Date.now() - lastProactiveAt < 6 * 3600_000) continue;
+
+          const peerPart = conv.participants.find((p) => p.userId.toString() !== vcId);
+          if (!peerPart) continue;
+          const peerId = peerPart.userId.toString();
+
+          const rel = await getBlockRelationship(vcId, peerId);
+          if (rel.blocked) continue;
+
+          const lastMsg = await Message.findOne({
+            conversationId: conv._id,
+            deletedAt: null,
+          })
+            .sort({ createdAt: -1 })
+            .lean();
+
+          if (!lastMsg) continue;
+          const quietAgeMs = Date.now() - new Date(lastMsg.createdAt).getTime();
+          if (quietAgeMs < minQuietMs) continue;
+
+          // Avoid double-texting if the character already sent the last unanswered message recently
+          if (lastMsg.senderId.toString() === vcId && quietAgeMs < 8 * 3600_000) {
+            continue;
           }
-        );
 
-        const prompt = [
-          `Time & vibe: ${activity.timeOfDayLabel.replace('_', ' ')} (${lifeState?.currentActivity || activity.activity})`,
-          historyLines.length > 0
-            ? `Past conversation with ${peerUser.fullName}:\n${historyLines.join('\n')}`
-            : `You haven't chatted with ${peerUser.fullName} in a bit.`,
-          `Start a casual, natural conversation on your own with ${peerFirstName} — either following up on something you remember about them, sharing a quick thought from your day/mood, or checking in warmly like a real friend. Match their preferred language (${peerMemory?.preferredLanguage || 'Bangla/Banglish/English'}). Return JSON matching the schema.`,
-        ].join('\n\n');
+          // Organic probability so initiatives happen naturally over time rather than all at once
+          if (Math.random() > 0.3) continue;
+
+          const peerUser = await User.findOne({
+            _id: peerPart.userId,
+            isVerified: true,
+            isVirtualCharacter: { $ne: true },
+          })
+            .select('fullName username bio')
+            .lean();
+          if (!peerUser) continue;
+
+          const [{ contextTurns }, peerMemory] = await Promise.all([
+            collectChatContext({
+              conversationId: convId,
+              triggerMessageId: lastMsg._id.toString(),
+              triggerCreatedAt: new Date(Date.now() + 1000),
+              triggerUserId: peerId,
+              messageLimit: 25,
+            }),
+            getCharacterMemoryForPeer(vcId, peerId).catch(() => null),
+          ]);
+
+          const historyLines = contextTurns.map(
+            (t) => `${t.relativeTime ? `[${t.relativeTime}] ` : ''}${t.speakerLabel}: ${t.text}`
+          );
+          const peerFirstName =
+            (peerUser.fullName || '').trim().split(/\s+/)[0] || peerUser.username;
+          const selfTurnsInit = contextTurns.filter((t) => t.speakerLabel === vc.fullName);
+          const recentSelfLines = selfTurnsInit.slice(-5).map((t) => t.text.slice(0, 120));
+          const recentSelfQuestions = selfTurnsInit
+            .filter((t) => /\?/.test(t.text))
+            .slice(-5)
+            .map((t) => t.text.slice(0, 120));
+
+          const plan = planReceivingBehavior({
+            conversationId: convId,
+            characterId: vcId,
+            personality: vc.virtualConfig?.personality,
+            realisticSchedule: vc.virtualConfig?.realisticSchedule,
+            timezoneOffsetMinutes: vc.virtualConfig?.timezoneOffsetMinutes,
+            isCurrentlyOnline: true,
+            isDirectChat: true,
+            isMentioned: false,
+            isRepliedTo: false,
+            isUserActivelyViewing: false,
+            incomingText: '',
+            lifeState,
+          });
+          const unifiedInit = resolveUnifiedLivingActivity({
+            lifeState,
+            character: vc,
+            hasRecentLiveExchange: true,
+            isCurrentlyOnline: true,
+          });
+          const effectivePlanInit: ReceivingBehaviorPlan = {
+            ...plan,
+            activity: {
+              ...plan.activity,
+              activityType: unifiedInit.activityType,
+              activity: unifiedInit.activityLabel,
+              availability: unifiedInit.availability,
+              slotWindowText: unifiedInit.slotWindowText,
+            },
+          };
+
+          const systemInstruction = buildHumanPersonaSystemPrompt(
+            {
+              fullName: vc.fullName,
+              username: vc.username,
+              bio: vc.bio,
+              personality: vc.virtualConfig?.personality,
+            },
+            {
+              ...effectivePlanInit,
+              preferredLengthHint: 'short',
+              allowBurstSplit: Math.random() < 0.45,
+              allowTypoImperfection: false,
+            },
+            {
+              firstName: peerFirstName,
+              bio: peerUser.bio,
+              recentSelfLines,
+              recentSelfQuestions,
+              lifeStateBlock: formatLifeStateForPrompt(lifeState, vc, unifiedInit),
+              memoryBlock: formatMemoryForPrompt(peerMemory, peerFirstName),
+            }
+          );
+
+          const prompt = [
+            `Time & current activity: ${effectivePlanInit.activity.timeOfDayLabel.replace('_', ' ')} (${effectivePlanInit.activity.activity})`,
+            historyLines.length > 0
+              ? `Past conversation with ${peerUser.fullName}:\n${historyLines.join('\n')}`
+              : `You haven't chatted with ${peerUser.fullName} in a bit.`,
+            `Start a casual, natural conversation on your own with ${peerFirstName} — either following up on something you remember about them, sharing a quick thought from your current activity/mood, or checking in warmly without repeating questions already asked. Match their preferred language (${peerMemory?.preferredLanguage || 'Bangla/Banglish/English'}). Return JSON matching the schema.`,
+          ].join('\n\n');
 
         try {
           const reply = await generateHumanBehaviorReply({

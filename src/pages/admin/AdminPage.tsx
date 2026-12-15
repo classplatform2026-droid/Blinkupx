@@ -1192,8 +1192,15 @@ export function AdminPage() {
                     </p>
                   )}
                   <div className="rounded-lg bg-[#181818] border border-[#303030] p-2.5">
-                    <p className="text-[11px] font-medium text-[#999999] mb-0.5">
-                      Right now ({insightsData.lifeState.lastUpdatedBlock.replace('_', ' ')})
+                    <p className="text-[11px] font-medium text-[#999999] mb-0.5 capitalize">
+                      Right now ({insightsData.lifeState.lastUpdatedBlock.replace('_', ' ')}
+                      {insightsData.lifeState.currentActivityType
+                        ? ` · ${insightsData.lifeState.currentActivityType}`
+                        : ''}
+                      {insightsData.lifeState.currentAvailability
+                        ? ` · ${insightsData.lifeState.currentAvailability.replace('_', ' ')}`
+                        : ''}
+                      )
                     </p>
                     <p className="text-xs text-[#FFFFFF]">
                       {insightsData.lifeState.currentActivity}

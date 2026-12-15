@@ -524,6 +524,8 @@ export interface VirtualCharacterLifeState {
   mood: string;
   moodReason: string;
   currentActivity: string;
+  currentActivityType?: string;
+  currentAvailability?: string;
   lastUpdatedBlock: string;
   dailyArc: {
     morning: string;

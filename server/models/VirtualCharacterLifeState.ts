@@ -11,12 +11,34 @@ export type DailyMoodType =
   | 'melancholic'
   | 'playful';
 
+export type LivingActivityType =
+  | 'sleeping'
+  | 'eating'
+  | 'studying'
+  | 'working'
+  | 'travelling'
+  | 'busy'
+  | 'relaxing';
+
+export type LivingAvailability = 'available' | 'busy' | 'very_busy' | 'sleeping';
+
+export interface ILivingScheduleSlot {
+  startHour: number;
+  endHour: number;
+  activityType: LivingActivityType;
+  label: string;
+  availability: LivingAvailability;
+}
+
 export interface IVirtualCharacterLifeState extends Document {
   characterId: Types.ObjectId;
   localDateKey: string;
   mood: DailyMoodType;
   moodReason: string;
   currentActivity: string;
+  currentActivityType: LivingActivityType;
+  currentAvailability: LivingAvailability;
+  scheduleSlots: ILivingScheduleSlot[];
   dailyArc: {
     morning: string;
     afternoon: string;
@@ -28,6 +50,42 @@ export interface IVirtualCharacterLifeState extends Document {
   createdAt: Date;
   updatedAt: Date;
 }
+
+const LIVING_ACTIVITY_ENUM: LivingActivityType[] = [
+  'sleeping',
+  'eating',
+  'studying',
+  'working',
+  'travelling',
+  'busy',
+  'relaxing',
+];
+
+const LIVING_AVAILABILITY_ENUM: LivingAvailability[] = [
+  'available',
+  'busy',
+  'very_busy',
+  'sleeping',
+];
+
+const livingSlotSchema = new Schema<ILivingScheduleSlot>(
+  {
+    startHour: { type: Number, required: true, min: 0, max: 24 },
+    endHour: { type: Number, required: true, min: 0, max: 24 },
+    activityType: {
+      type: String,
+      enum: LIVING_ACTIVITY_ENUM,
+      default: 'relaxing',
+    },
+    label: { type: String, default: '', maxlength: 260 },
+    availability: {
+      type: String,
+      enum: LIVING_AVAILABILITY_ENUM,
+      default: 'available',
+    },
+  },
+  { _id: false }
+);
 
 const virtualCharacterLifeStateSchema = new Schema<IVirtualCharacterLifeState>(
   {
@@ -66,6 +124,20 @@ const virtualCharacterLifeStateSchema = new Schema<IVirtualCharacterLifeState>(
       type: String,
       default: '',
       maxlength: 300,
+    },
+    currentActivityType: {
+      type: String,
+      enum: LIVING_ACTIVITY_ENUM,
+      default: 'relaxing',
+    },
+    currentAvailability: {
+      type: String,
+      enum: LIVING_AVAILABILITY_ENUM,
+      default: 'available',
+    },
+    scheduleSlots: {
+      type: [livingSlotSchema],
+      default: [],
     },
     dailyArc: {
       morning: { type: String, default: '', maxlength: 300 },

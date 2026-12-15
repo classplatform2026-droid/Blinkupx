@@ -2,15 +2,19 @@ import { Types } from 'mongoose';
 import type { Server } from 'socket.io';
 import { Conversation } from '../models/Conversation.ts';
 import type { IUser } from '../models/User.ts';
+import type { LivingActivityType } from '../models/VirtualCharacterLifeState.ts';
+import { collectChatContext } from './ai/contextManager.ts';
 import { generateGeminiForCharacter } from './ai/virtualCharacterGeminiHelper.ts';
 import { resolveCharacterActivity, sampleNaturalMs } from './humanBehaviorEngine.ts';
 import {
   formatLifeStateForPrompt,
   getOrAdvanceCharacterLifeState,
+  resolveUnifiedLivingActivity,
 } from './virtualCharacterLifeService.ts';
 import {
   formatMemoryForPrompt,
   getCharacterMemoryForPeer,
+  recordCharacterSelfStatementInMemory,
 } from './virtualCharacterMemoryService.ts';
 
 export interface ActiveVirtualCallEntry {
@@ -111,8 +115,9 @@ function pickFallbackCallExcuse(params: {
   callType: 'voice' | 'video';
   callerFirstName: string;
   mode: 'declined' | 'cancelled';
+  activityType: LivingActivityType;
 }): string {
-  const { lang, callType, callerFirstName, mode } = params;
+  const { lang, callType, callerFirstName, mode, activityType } = params;
 
   if (mode === 'cancelled') {
     if (lang === 'bangla') {
@@ -137,44 +142,53 @@ function pickFallbackCallExcuse(params: {
   }
 
   if (lang === 'bangla') {
-    const opts =
-      callType === 'video'
-        ? [
-            `সরি ${callerFirstName}, এখন বাসায় সবার সামনে আছি ভিডিও কল ধরতে পারবো না 😭 টেক্সট করো`,
-            `আরে এখন একদম ক্যামেরা অন করার অবস্থায় নাই, চ্যাটে বলো না প্লিজ`,
-          ]
-        : [
-            `সরি ${callerFirstName}, এখন একটু ঝামেলায় আছি কল ধরতে পারছি না—এখানে টেক্সট করো`,
-            `এখন মাইকে কথা বলা যাবে না, একটু পরে কল দিচ্ছি—জরুরি হলে মেসেজ দাও!`,
-          ];
-    return opts[Math.floor(Math.random() * opts.length)];
+    if (activityType === 'studying' || activityType === 'working' || activityType === 'busy') {
+      return callType === 'video'
+        ? `সরি ${callerFirstName}, এখন কাজ/পড়ার মাঝে আছি, ভিডিও কল ধরতে পারবো না—এখানে টেক্সট করো`
+        : `সরি ${callerFirstName}, এখন একটু কাজের মাঝে আছি তাই কল ধরতে পারছি না, টেক্সট করো`;
+    }
+    if (activityType === 'eating') {
+      return `আরে ${callerFirstName}, এখন খাচ্ছি তো, হাত ব্যস্ত—একটু টেক্সট করো এখানে`;
+    }
+    if (activityType === 'travelling') {
+      return `আরে ${callerFirstName}, এখন রাস্তায় আছি, বাইরে অনেক আওয়াজ—চ্যাটে বলো না`;
+    }
+    return callType === 'video'
+      ? `সরি ${callerFirstName}, এখন বাসায় সবার সামনে / ক্যামেরা অন করার মতো অবস্থায় নাই, টেক্সট করো`
+      : `সরি ${callerFirstName}, এই মুহূর্তে মুখে কথা বলা যাবে না, পাশে লোকজন আছে—এখানেই টেক্সট করো`;
   }
 
   if (lang === 'english') {
-    const opts =
-      callType === 'video'
-        ? [
-            `sorry ${callerFirstName}, can't do video right now 😭 text me here!`,
-            `my camera/place is a mess rn lol just text me what's up`,
-          ]
-        : [
-            `sorry ${callerFirstName}, around people rn so can't pick up—text me here!`,
-            `can't talk on call right this second, drop a text & i'll reply fast`,
-          ];
-    return opts[Math.floor(Math.random() * opts.length)];
+    if (activityType === 'studying' || activityType === 'working' || activityType === 'busy') {
+      return callType === 'video'
+        ? `sorry ${callerFirstName}, in the middle of something right now so can't hop on video—text me here!`
+        : `sorry ${callerFirstName}, wrapping up some stuff rn and can't pick up—drop a text!`;
+    }
+    if (activityType === 'eating') {
+      return `hey ${callerFirstName}, eating right now so hands are busy—text me here!`;
+    }
+    if (activityType === 'travelling') {
+      return `hey ${callerFirstName}, currently out on the road and it's noisy—just text me here!`;
+    }
+    return callType === 'video'
+      ? `sorry ${callerFirstName}, not really camera-ready right now lol, just text me what's up!`
+      : `sorry ${callerFirstName}, can't really talk out loud where i am rn—text me here!`;
   }
 
-  const opts =
-    callType === 'video'
-      ? [
-          `sorry ${callerFirstName}, ekhon bashay sobai pase video call dhorhte parbo na 😭 ekhane text koro`,
-          `arre camera on korar moto obosthay nai ekhon lol, chat e bolo`,
-        ]
-      : [
-          `sorry ${callerFirstName}, ekhon ektu kaj e asi call dhorhte parlam na—ekhane bolo`,
-          `amar mic e problem hocche naki side e manush ase 😭 text koro ekhane`,
-        ];
-  return opts[Math.floor(Math.random() * opts.length)];
+  if (activityType === 'studying' || activityType === 'working' || activityType === 'busy') {
+    return callType === 'video'
+      ? `sorry ${callerFirstName}, ekhon kaj/porar majhe asi tai video call dhorhte parlam na—ekhane text koro`
+      : `sorry ${callerFirstName}, ekhon ektu kaj e atke asi, call dhorhte parlam na—chat e bolo`;
+  }
+  if (activityType === 'eating') {
+    return `arre ${callerFirstName}, ekhon khachhi to tai call dhora jachhe na—ekhane text koro`;
+  }
+  if (activityType === 'travelling') {
+    return `arre ${callerFirstName}, ekhon rastay asi, onek awaj—chat e bolo na`;
+  }
+  return callType === 'video'
+    ? `sorry ${callerFirstName}, ekhon camera on korar moto obosthay nai lol, chat e bolo na`
+    : `sorry ${callerFirstName}, ekhon pashe manush ase tai call e kotha bola jabe na—ekhane text koro`;
 }
 
 async function generateNaturalCallExcuseText(params: {
@@ -182,24 +196,47 @@ async function generateNaturalCallExcuseText(params: {
   callerId: string;
   callerFirstName: string;
   callType: 'voice' | 'video';
+  convId: string | null;
   mode: 'declined' | 'cancelled';
-}): Promise<string> {
-  const { character, callerId, callerFirstName, callType, mode } = params;
-  const [lifeState, memory] = await Promise.all([
+}): Promise<{ text: string; activitySummary: string }> {
+  const { character, callerId, callerFirstName, callType, convId, mode } = params;
+  const [lifeState, memory, chatCtx] = await Promise.all([
     getOrAdvanceCharacterLifeState(character).catch(() => null),
     getCharacterMemoryForPeer(character._id, callerId).catch(() => null),
+    convId
+      ? collectChatContext({
+          conversationId: convId,
+          triggerMessageId: new Types.ObjectId().toString(),
+          triggerCreatedAt: new Date(Date.now() + 1000),
+          triggerUserId: callerId,
+          messageLimit: 15,
+        }).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   const lang = memory?.preferredLanguage || 'banglish';
+  const unifiedActivity = resolveUnifiedLivingActivity({
+    lifeState,
+    character,
+    hasRecentLiveExchange: true,
+    isCurrentlyOnline: Boolean(character.onlineStatus),
+  });
+  const currentActivity = unifiedActivity.activityLabel;
+
   const fallback = pickFallbackCallExcuse({
     lang,
     callType,
     callerFirstName,
     mode,
+    activityType: unifiedActivity.activityType,
   });
 
+  const recentHistoryLines = (chatCtx?.contextTurns || []).map(
+    (t) => `${t.relativeTime ? `[${t.relativeTime}] ` : ''}${t.speakerLabel}: ${t.text}`
+  );
+
   try {
-    const lifeBlock = formatLifeStateForPrompt(lifeState, character);
+    const lifeBlock = formatLifeStateForPrompt(lifeState, character, unifiedActivity);
     const memBlock = formatMemoryForPrompt(memory, callerFirstName);
     const systemPrompt = [
       `You are ${character.fullName} (@${character.username}), a real human texting on BlinkUpZ.`,
@@ -208,7 +245,11 @@ async function generateNaturalCallExcuseText(params: {
         : '',
       lifeBlock,
       memBlock,
-      'CRITICAL: Never admit being an AI or bot. Reply in 1 short casual texting message (no quotes, no speaker prefix).',
+      'CRITICAL GROUNDED EXCUSE & CONTINUITY RULES:',
+      '1. NEVER invent fake dramatic excuses (NO fake "mic broken", "internet down", "stuck in traffic", "emergency", or "sudden meeting" UNLESS it is already stated in your current activity or recent chat messages).',
+      '2. If you ALREADY mentioned an activity or location in recent chat (or in your daily activity right now), your response MUST match that exact activity 100% consistently.',
+      '3. If your current activity is relaxed/casual at home (like chilling, resting, scrolling phone), be honest & natural rather than lying (e.g., family/roommates nearby so can’t talk out loud, not camera-ready for video, or just prefer texting right now).',
+      '4. Never admit being an AI or bot. Reply in 1 short casual texting message (no quotes, no speaker prefix, imperfect casual texting grammar is fine).',
       `Language to use: ${
         lang === 'bangla'
           ? 'Natural colloquial Dhaka Bangla (বাংলা)'
@@ -220,22 +261,37 @@ async function generateNaturalCallExcuseText(params: {
       .filter(Boolean)
       .join('\n\n');
 
-    const userPrompt =
+    const chatHistoryBlock =
+      recentHistoryLines.length > 0
+        ? `Recent messages in this chat (stay strictly consistent with what you already told ${callerFirstName}):\n${recentHistoryLines.join('\n')}`
+        : '';
+
+    const userPrompt = [
+      chatHistoryBlock,
       mode === 'declined'
-        ? `${callerFirstName} just tried ${callType === 'video' ? 'video' : 'voice'} calling you, and you couldn't pick up / declined it. Text them a short, realistic, believable human excuse right now (matching what you're currently doing today, and invite them to text instead or talk later).`
-        : `${callerFirstName} started a ${callType === 'video' ? 'video' : 'voice'} call to you and hung up after a few seconds. Send a quick casual text asking what's up or why they cut the call.`;
+        ? `${callerFirstName} just tried ${callType === 'video' ? 'video' : 'voice'} calling you, and you couldn't pick up / declined it. Send a short, honest, natural message explaining why based STRICTLY on your active state ([${unifiedActivity.activityType.toUpperCase()}] ${currentActivity}) and recent chat context—without making up fake excuses—and invite them to text here.`
+        : `${callerFirstName} started a ${callType === 'video' ? 'video' : 'voice'} call to you and hung up after a few seconds. Send a quick casual text consistent with the recent chat asking what's up.`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
 
     const text = await generateGeminiForCharacter({
       character,
       systemInstruction: systemPrompt,
       userPrompt,
-      temperature: 0.85,
+      temperature: 0.75,
       maxRounds: 1,
     });
     const cleaned = text.trim().replace(/^["']|["']$/g, '').slice(0, 300);
-    return cleaned || fallback;
+    return {
+      text: cleaned || fallback,
+      activitySummary: `[${unifiedActivity.activityType}] ${currentActivity}`,
+    };
   } catch {
-    return fallback;
+    return {
+      text: fallback,
+      activitySummary: `[${unifiedActivity.activityType}] ${currentActivity}`,
+    };
   }
 }
 
@@ -344,13 +400,15 @@ export function scheduleVirtualCharacterCallResponse(params: {
       const convId = await ensureDirectConvId(callerId, vcId, conversationId);
       if (!convId) return;
 
-      const excuseText = await generateNaturalCallExcuseText({
+      const excuseResult = await generateNaturalCallExcuseText({
         character: recipientUser,
         callerId,
         callerFirstName,
         callType,
+        convId,
         mode: 'declined',
       });
+      const excuseText = excuseResult.text;
 
       const typingMs = Math.min(4_200, Math.max(1_700, excuseText.length * 38));
       await emitTypingWithHeartbeats({
@@ -372,6 +430,14 @@ export function scheduleVirtualCharacterCallResponse(params: {
           messageType: 'text',
         },
         io,
+      });
+
+      void recordCharacterSelfStatementInMemory({
+        characterId: vcId,
+        peerUserId: callerId,
+        statement: `Told ${callerFirstName} why I couldn't pick up the ${callType} call: "${excuseText.slice(0, 95)}"`,
+        topic: `Explained missed/declined ${callType} call`,
+        recapNote: `Couldn't take ${callerFirstName}'s ${callType} call (${excuseResult.activitySummary || 'busy/unavailable'}) and texted them why.`,
       });
     })().catch((err) => {
       console.warn(
@@ -406,11 +472,12 @@ export function cancelVirtualCharacterCallResponse(callId: string): void {
     );
     if (!convId) return;
 
-    const text = await generateNaturalCallExcuseText({
+    const { text } = await generateNaturalCallExcuseText({
       character: entry.recipientUser,
       callerId: entry.callerId,
       callerFirstName: entry.callerFirstName,
       callType: entry.callType,
+      convId,
       mode: 'cancelled',
     });
 

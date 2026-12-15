@@ -589,6 +589,8 @@ function serializeLifeState(
     mood: lifeState.mood,
     moodReason: lifeState.moodReason || '',
     currentActivity: lifeState.currentActivity || '',
+    currentActivityType: lifeState.currentActivityType || 'relaxing',
+    currentAvailability: lifeState.currentAvailability || 'available',
     lastUpdatedBlock: lifeState.lastUpdatedBlock,
     dailyArc: {
       morning: lifeState.dailyArc?.morning || '',

@@ -22,10 +22,11 @@ import { useAuth } from '../../context/AuthContext';
 import { useCall } from '../../context/CallContext';
 import { useToast } from '../../context/ToastContext';
 import { callApi, conversationApi, extractApiError, userApi } from '../../services/api';
-import type { CallHistoryItem, User } from '../../types';
+import type { CallHistoryItem, Conversation, User } from '../../types';
 import { formatConversationTime, formatDuration } from '../../utils/formatters';
 import {
   getCachedCallHistory,
+  getCachedConversations,
   saveCachedCallHistory,
 } from '../../utils/indexedDb';
 import {
@@ -98,6 +99,7 @@ export function CallHistoryPage() {
   const [deleteTargetEntry, setDeleteTargetEntry] = useState<CallHistoryItem | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [contactProfile, setContactProfile] = useState<User | null>(null);
+  const [startingChat, setStartingChat] = useState(false);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -180,9 +182,8 @@ export function CallHistoryPage() {
   const openNewCallModal = useCallback(async () => {
     setNewCallModalOpen(true);
     setNewCallSearch('');
-    setLoadingContacts(true);
-    try {
-      const convs = await conversationApi.list('all');
+
+    const extractPeers = (convs: Conversation[]): User[] => {
       const peers: User[] = [];
       const seen = new Set<string>();
       for (const conv of convs) {
@@ -193,6 +194,31 @@ export function CallHistoryPage() {
           peers.push(peerPart.user);
         }
       }
+      return peers;
+    };
+
+    const memConvs = userId
+      ? qc.getQueryData<Conversation[]>(queryKeys.conversations(userId, 'all'))
+      : undefined;
+    const cachedConvs =
+      memConvs && memConvs.length > 0
+        ? memConvs
+        : userId
+          ? await getCachedConversations(userId)
+          : [];
+
+    if (cachedConvs.length > 0) {
+      const peers = extractPeers(cachedConvs);
+      setInitialCallContacts(peers);
+      setNewCallContacts(peers);
+      setLoadingContacts(false);
+      return;
+    }
+
+    setLoadingContacts(true);
+    try {
+      const convs = await conversationApi.list('all');
+      const peers = extractPeers(convs);
       setInitialCallContacts(peers);
       setNewCallContacts(peers);
     } catch {
@@ -200,7 +226,7 @@ export function CallHistoryPage() {
     } finally {
       setLoadingContacts(false);
     }
-  }, [userId]);
+  }, [userId, qc]);
 
   useEffect(() => {
     if (!newCallModalOpen) return;
@@ -748,13 +774,23 @@ export function CallHistoryPage() {
             )}
             <PrimaryButton
               fullWidth
+              loading={startingChat}
+              disabled={startingChat}
               onClick={async () => {
-                const conv = await conversationApi.create({
-                  type: 'direct',
-                  participantIds: [contactProfile.id],
-                });
-                setContactProfile(null);
-                navigate(`/chats/${conv.id}`);
+                if (startingChat) return;
+                setStartingChat(true);
+                try {
+                  const conv = await conversationApi.create({
+                    type: 'direct',
+                    participantIds: [contactProfile.id],
+                  });
+                  setContactProfile(null);
+                  navigate(`/chats/${conv.id}`);
+                } catch (err) {
+                  showToast(extractApiError(err).message, 'error');
+                } finally {
+                  setStartingChat(false);
+                }
               }}
             >
               Send Message

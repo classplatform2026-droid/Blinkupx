@@ -69,53 +69,65 @@ export function CommunityDetailsPage() {
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
   const [processingRequestId, setProcessingRequestId] = useState<string | null>(null);
 
-  const loadDetails = useCallback(async () => {
-    if (!communityId) return;
-    setError(null);
-    let hydrated = false;
+  const loadDetails = useCallback(
+    async (forceRefresh = false) => {
+      if (!communityId) return;
+      setError(null);
+      let hydrated = false;
 
-    if (userId) {
-      const mem = qc.getQueryData<CommunityDetail>(queryKeys.community(userId, communityId));
-      const cached = mem || (await getCachedCommunityDetail(userId, communityId));
-      if (cached) {
-        setCommunity(cached);
-        hydrated = true;
+      if (userId) {
+        const mem = qc.getQueryData<CommunityDetail>(
+          queryKeys.community(userId, communityId)
+        );
+        const cached = mem || (await getCachedCommunityDetail(userId, communityId));
+        if (cached) {
+          setCommunity(cached);
+          hydrated = true;
+          setLoading(false);
+        }
+      }
+
+      if (!hydrated) {
+        setLoading(true);
+      }
+
+      try {
+        const detailKey = queryKeys.community(userId || 'anon', communityId);
+        if (forceRefresh === true) {
+          await qc.invalidateQueries({ queryKey: detailKey });
+          if (userId) {
+            void qc.invalidateQueries({ queryKey: queryKeys.communitiesPrefix(userId) });
+          }
+        }
+        const data = await qc.fetchQuery({
+          queryKey: detailKey,
+          staleTime: CACHE_TIMES.communityDetail.staleTime,
+          queryFn: () => communityApi.getById(communityId),
+        });
+        setCommunity(data);
+        if (userId) {
+          void saveCachedCommunityDetail(userId, data);
+        }
+      } catch (err) {
+        if (!hydrated) {
+          setError(extractApiError(err).message);
+        }
+      } finally {
         setLoading(false);
       }
-    }
-
-    if (!hydrated) {
-      setLoading(true);
-    }
-
-    try {
-      const data = await qc.fetchQuery({
-        queryKey: queryKeys.community(userId || 'anon', communityId),
-        staleTime: CACHE_TIMES.communityDetail.staleTime,
-        queryFn: () => communityApi.getById(communityId),
-      });
-      setCommunity(data);
-      if (userId) {
-        void saveCachedCommunityDetail(userId, data);
-      }
-    } catch (err) {
-      if (!hydrated) {
-        setError(extractApiError(err).message);
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [communityId, userId, qc]);
+    },
+    [communityId, userId, qc]
+  );
 
   useEffect(() => {
-    void loadDetails();
+    void loadDetails(false);
   }, [loadDetails]);
 
   useEffect(() => {
     if (!socket || !communityId) return;
     const onUpdated = (payload: { communityId?: string }) => {
       if (payload?.communityId === communityId) {
-        loadDetails();
+        void loadDetails(true);
       }
     };
     const onDeleted = (payload: { communityId?: string }) => {
@@ -125,12 +137,12 @@ export function CommunityDetailsPage() {
     };
     const onRemoved = (payload: { communityId?: string }) => {
       if (payload?.communityId === communityId) {
-        loadDetails();
+        void loadDetails(true);
       }
     };
     const onReqResolved = (payload: { communityId?: string }) => {
       if (payload?.communityId === communityId) {
-        loadDetails();
+        void loadDetails(true);
       }
     };
 
@@ -155,7 +167,7 @@ export function CommunityDetailsPage() {
       const res = await communityApi.join(community.id);
       showToast(res.message, 'success');
       if (res.data.isMember) {
-        await loadDetails();
+        await loadDetails(true);
       } else {
         setCommunity((prev) => (prev ? { ...prev, isPending: true } : prev));
       }

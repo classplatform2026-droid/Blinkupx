@@ -21,6 +21,9 @@ export interface IVirtualCharacterMemory extends Document {
   preferredLanguage: PreferredChatLanguage;
   nickname: string;
   vibeNote: string;
+  conversationRecap: string;
+  recentTopicsOrQuestions: string[];
+  characterSelfStatements: string[];
   facts: IMemoryFactItem[];
   lastExtractedMessageId: Types.ObjectId | null;
   interactionCount: number;
@@ -79,6 +82,20 @@ const virtualCharacterMemorySchema = new Schema<IVirtualCharacterMemory>(
       default: '',
       trim: true,
       maxlength: 220,
+    },
+    conversationRecap: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 600,
+    },
+    recentTopicsOrQuestions: {
+      type: [String],
+      default: [],
+    },
+    characterSelfStatements: {
+      type: [String],
+      default: [],
     },
     facts: {
       type: [memoryFactSubSchema],
