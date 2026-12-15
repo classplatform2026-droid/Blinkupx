@@ -43,6 +43,42 @@ const socketFocusState = new Map<
     updatedAt: number;
   }
 >();
+const typingAuthCache = new Map<string, { allowed: boolean; expiresAt: number }>();
+const TYPING_AUTH_TTL_MS = 12_000;
+
+async function canEmitTypingInConversation(
+  userId: string,
+  conversationId: string
+): Promise<boolean> {
+  const cacheKey = `${userId}:${conversationId}`;
+  const now = Date.now();
+  const cached = typingAuthCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.allowed;
+  }
+
+  const conv = await Conversation.findOne({
+    _id: conversationId,
+    'participants.userId': userId,
+  })
+    .select('_id type participants.userId')
+    .lean();
+
+  let allowed = Boolean(conv);
+  if (conv && conv.type === 'direct') {
+    const peer = conv.participants.find((p) => p.userId.toString() !== userId);
+    if (peer) {
+      const rel = await getBlockRelationship(userId, peer.userId.toString());
+      if (rel.blocked) allowed = false;
+    }
+  }
+
+  if (typingAuthCache.size > 1000) {
+    typingAuthCache.clear();
+  }
+  typingAuthCache.set(cacheKey, { allowed, expiresAt: now + TYPING_AUTH_TTL_MS });
+  return allowed;
+}
 
 function parseCookies(cookieHeader?: string): Record<string, string> {
   const result: Record<string, string> = {};
@@ -105,9 +141,9 @@ export async function emitPresenceToAuthorizedViewers(targetUserId: string): Pro
   const connectedViewerIds = Array.from(userSockets.keys());
   if (connectedViewerIds.length === 0) return;
 
-  const targetUser = await User.findById(targetUserId).select(
-    'onlineStatus lastSeen settings blockedUsers'
-  );
+  const targetUser = await User.findById(targetUserId)
+    .select('onlineStatus lastSeen settings blockedUsers')
+    .lean();
   if (!targetUser) return;
 
   const targetPrivacy = resolveUserSettings(targetUser.settings).privacy;
@@ -196,7 +232,9 @@ export function initSocketServer(httpServer: HttpServer): Server {
       }
 
       const decoded = jwt.verify(token, env.jwtSecret) as JwtPayload;
-      const user = await User.findById(decoded.sub);
+      const user = await User.findById(decoded.sub)
+        .select('username fullName isVerified')
+        .lean();
       if (!user || !user.isVerified) {
         return next(new Error('Account not authorized'));
       }
@@ -233,7 +271,9 @@ export function initSocketServer(httpServer: HttpServer): Server {
     void (async () => {
       const conversations = await Conversation.find({
         'participants.userId': userId,
-      }).select('_id participants');
+      })
+        .select('_id participants')
+        .lean();
 
       for (const conv of conversations) {
         const participant = conv.participants.find(
@@ -261,7 +301,9 @@ export function initSocketServer(httpServer: HttpServer): Server {
       const conv = await Conversation.findOne({
         _id: payload.conversationId,
         'participants.userId': userId,
-      }).select('_id');
+      })
+        .select('_id')
+        .lean();
       if (conv) {
         socket.join(`conversation:${conv._id.toString()}`);
       }
@@ -297,19 +339,7 @@ export function initSocketServer(httpServer: HttpServer): Server {
 
     socket.on('typing:start', async (payload: { conversationId?: string }) => {
       if (!payload?.conversationId) return;
-      const conv = await Conversation.findOne({
-        _id: payload.conversationId,
-        'participants.userId': userId,
-      }).select('_id type participants.userId');
-      if (!conv) return;
-
-      if (conv.type === 'direct') {
-        const peer = conv.participants.find((p) => p.userId.toString() !== userId);
-        if (peer) {
-          const rel = await getBlockRelationship(userId, peer.userId.toString());
-          if (rel.blocked) return;
-        }
-      }
+      if (!(await canEmitTypingInConversation(userId, payload.conversationId))) return;
 
       socket.to(`conversation:${payload.conversationId}`).emit('typing:start', {
         conversationId: payload.conversationId,
@@ -321,19 +351,7 @@ export function initSocketServer(httpServer: HttpServer): Server {
 
     socket.on('typing:stop', async (payload: { conversationId?: string }) => {
       if (!payload?.conversationId) return;
-      const conv = await Conversation.findOne({
-        _id: payload.conversationId,
-        'participants.userId': userId,
-      }).select('_id type participants.userId');
-      if (!conv) return;
-
-      if (conv.type === 'direct') {
-        const peer = conv.participants.find((p) => p.userId.toString() !== userId);
-        if (peer) {
-          const rel = await getBlockRelationship(userId, peer.userId.toString());
-          if (rel.blocked) return;
-        }
-      }
+      if (!(await canEmitTypingInConversation(userId, payload.conversationId))) return;
 
       socket.to(`conversation:${payload.conversationId}`).emit('typing:stop', {
         conversationId: payload.conversationId,
@@ -394,7 +412,9 @@ export function initSocketServer(httpServer: HttpServer): Server {
                 deletedAt: null,
               },
             },
-          }).select('_id type participants.userId');
+          })
+            .select('_id type participants.userId')
+            .lean();
 
           if (convs.length === 0) {
             ack?.({ ok: true, count: 0 });
@@ -455,7 +475,9 @@ export function initSocketServer(httpServer: HttpServer): Server {
             senderId: { $ne: userObjectId },
             deliveredTo: { $ne: userObjectId },
             deletedAt: null,
-          }).select('_id conversationId senderId');
+          })
+            .select('_id conversationId senderId')
+            .lean();
 
           if (undelivered.length === 0) {
             ack?.({ ok: true, count: 0 });

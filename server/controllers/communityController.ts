@@ -81,7 +81,11 @@ const DEFAULT_SETTINGS: ICommunitySettings = {
   whoCanPost: 'all_members',
 };
 
-function resolveSettings(c: ICommunity): ICommunitySettings {
+type CommunitySettingsSource = {
+  settings?: Partial<ICommunitySettings> | null;
+};
+
+function resolveSettings(c: CommunitySettingsSource): ICommunitySettings {
   return {
     whoCanInvite: c.settings?.whoCanInvite || DEFAULT_SETTINGS.whoCanInvite,
     whoCanPinMessages: c.settings?.whoCanPinMessages || DEFAULT_SETTINGS.whoCanPinMessages,
@@ -167,7 +171,21 @@ function emitCommunitySystemMessage(
   });
 }
 
-function serializeCommunitySummary(c: ICommunity, userId: string) {
+type CommunitySummarySource = Pick<
+  ICommunity,
+  | 'name'
+  | 'description'
+  | 'image'
+  | 'privacy'
+  | 'ownerId'
+  | 'conversationId'
+  | 'members'
+  | 'pendingRequests'
+  | 'settings'
+  | 'createdAt'
+> & { _id: Types.ObjectId };
+
+function serializeCommunitySummary(c: CommunitySummarySource, userId: string) {
   const member = c.members.find((m) => m.userId.toString() === userId);
   const isPending = c.pendingRequests.some((id) => id.toString() === userId);
   const myRole = member?.role || null;
@@ -209,7 +227,7 @@ export async function listCommunities(req: AuthenticatedRequest, res: Response) 
     query.$or = [{ name: regex }, { description: regex }];
   }
 
-  const list = await Community.find(query).sort({ createdAt: -1 }).limit(60);
+  const list = await Community.find(query).sort({ createdAt: -1 }).limit(60).lean();
   res.json({
     success: true,
     data: list.map((c) => serializeCommunitySummary(c, userId)),
@@ -284,7 +302,8 @@ export async function getCommunity(req: AuthenticatedRequest, res: Response) {
 
   const community = await Community.findById(req.params.id)
     .populate('members.userId', PUBLIC_USER_SELECT)
-    .populate('pendingRequests', PUBLIC_USER_SELECT);
+    .populate('pendingRequests', PUBLIC_USER_SELECT)
+    .lean();
 
   if (!community) {
     throw new AppError('Community not found.', 404, 'COMMUNITY_NOT_FOUND');
@@ -416,7 +435,8 @@ export async function listCommunityMembers(req: AuthenticatedRequest, res: Respo
 
   const community = await Community.findById(req.params.id)
     .populate('members.userId', PUBLIC_USER_SELECT)
-    .populate('pendingRequests', PUBLIC_USER_SELECT);
+    .populate('pendingRequests', PUBLIC_USER_SELECT)
+    .lean();
 
   if (!community) {
     throw new AppError('Community not found.', 404, 'COMMUNITY_NOT_FOUND');

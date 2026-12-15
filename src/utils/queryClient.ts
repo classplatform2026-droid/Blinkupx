@@ -99,8 +99,44 @@ export interface ThreadMessagesCacheData {
   fetchedAt: number;
 }
 
-export function syncIncomingMessageCaches(userId: string, msg: Message): void {
-  if (!userId || !msg?.id || !msg.conversationId) return;
+function getMessagePreviewText(msg: Message): string {
+  return (
+    msg.content ||
+    (msg.messageType === 'voice'
+      ? 'Voice message'
+      : msg.messageType === 'image'
+        ? 'Photo'
+        : msg.messageType === 'video'
+          ? 'Video'
+          : msg.messageType === 'document'
+            ? 'Document'
+            : msg.messageType === 'call_event'
+              ? 'Call'
+              : '')
+  );
+}
+
+const CONVERSATION_FILTERS: Array<'all' | 'unread' | 'groups' | 'archived'> = [
+  'all',
+  'unread',
+  'groups',
+  'archived',
+];
+
+function sortConversationsByPinAndUpdated(list: Conversation[]): Conversation[] {
+  list.sort((a, b) => {
+    if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+    return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+  });
+  return list;
+}
+
+export function syncIncomingMessageCaches(
+  userId: string,
+  msg: Message,
+  options?: { activelyViewing?: boolean }
+): boolean {
+  if (!userId || !msg?.id || !msg.conversationId) return false;
 
   queryClient.setQueryData<ThreadMessagesCacheData>(
     queryKeys.messages(userId, msg.conversationId),
@@ -114,36 +150,34 @@ export function syncIncomingMessageCaches(userId: string, msg: Message): void {
     }
   );
 
-  // Optimistically update conversation list preview and bump to top
-  const filters: Array<'all' | 'unread' | 'groups' | 'archived'> = [
-    'all',
-    'unread',
-    'groups',
-    'archived',
-  ];
-  for (const filter of filters) {
+  const shouldIncrementUnread =
+    msg.senderId !== userId &&
+    !options?.activelyViewing &&
+    msg.messageType !== 'system';
+
+  const previewText = getMessagePreviewText(msg);
+  let foundInAll = false;
+  let updatedFromAll: Conversation | null = null;
+
+  for (const filter of CONVERSATION_FILTERS) {
     queryClient.setQueryData<Conversation[]>(
       queryKeys.conversations(userId, filter),
       (list) => {
         if (!list) return list;
         const idx = list.findIndex((c) => c.id === msg.conversationId);
-        if (idx < 0) return list;
+        if (idx < 0) {
+          if (filter === 'unread' && shouldIncrementUnread && updatedFromAll) {
+            return sortConversationsByPinAndUpdated([updatedFromAll, ...list]);
+          }
+          return list;
+        }
         const target = list[idx];
-        const previewText =
-          msg.content ||
-          (msg.messageType === 'voice'
-            ? 'Voice message'
-            : msg.messageType === 'image'
-              ? 'Photo'
-              : msg.messageType === 'video'
-                ? 'Video'
-                : msg.messageType === 'document'
-                  ? 'Document'
-                  : msg.messageType === 'call_event'
-                    ? 'Call'
-                    : '');
+        const nextUnread = shouldIncrementUnread
+          ? (target.unreadCount || 0) + 1
+          : target.unreadCount || 0;
         const updatedConv: Conversation = {
           ...target,
+          unreadCount: nextUnread,
           lastMessage: {
             messageId: msg.id,
             senderId: msg.senderId,
@@ -153,19 +187,42 @@ export function syncIncomingMessageCaches(userId: string, msg: Message): void {
           },
           updatedAt: msg.createdAt,
         };
+        if (filter === 'all') {
+          foundInAll = true;
+          updatedFromAll = updatedConv;
+        }
         const next = [...list];
         next[idx] = updatedConv;
-        next.sort((a, b) => {
-          if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-          return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-        });
+        sortConversationsByPinAndUpdated(next);
         void saveCachedConversation(userId, updatedConv);
         return next;
       }
     );
   }
 
+  queryClient.setQueryData<Conversation>(
+    queryKeys.conversation(userId, msg.conversationId),
+    (prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        unreadCount: shouldIncrementUnread
+          ? (prev.unreadCount || 0) + 1
+          : prev.unreadCount || 0,
+        lastMessage: {
+          messageId: msg.id,
+          senderId: msg.senderId,
+          content: previewText,
+          messageType: msg.messageType,
+          createdAt: msg.createdAt,
+        },
+        updatedAt: msg.createdAt,
+      };
+    }
+  );
+
   void saveCachedMessages(userId, [msg]);
+  return foundInAll;
 }
 
 export function syncMessageEditCaches(userId: string, updated: Message): void {
@@ -180,6 +237,33 @@ export function syncMessageEditCaches(userId: string, updated: Message): void {
       };
     }
   );
+
+  const previewText = getMessagePreviewText(updated);
+  for (const filter of CONVERSATION_FILTERS) {
+    queryClient.setQueryData<Conversation[]>(
+      queryKeys.conversations(userId, filter),
+      (list) => {
+        if (!list) return list;
+        const idx = list.findIndex(
+          (c) => c.id === updated.conversationId && c.lastMessage?.messageId === updated.id
+        );
+        if (idx < 0) return list;
+        const target = list[idx];
+        const nextConv: Conversation = {
+          ...target,
+          lastMessage: {
+            ...target.lastMessage!,
+            content: previewText,
+          },
+        };
+        const next = [...list];
+        next[idx] = nextConv;
+        void saveCachedConversation(userId, nextConv);
+        return next;
+      }
+    );
+  }
+
   void saveCachedMessages(userId, [updated]);
 }
 
@@ -245,6 +329,32 @@ export function syncMessageDeleteCaches(
           }
         : prev
   );
+
+  for (const filter of CONVERSATION_FILTERS) {
+    queryClient.setQueryData<Conversation[]>(
+      queryKeys.conversations(userId, filter),
+      (list) => {
+        if (!list) return list;
+        const idx = list.findIndex(
+          (c) => c.id === payload.conversationId && c.lastMessage?.messageId === payload.id
+        );
+        if (idx < 0) return list;
+        const target = list[idx];
+        const nextConv: Conversation = {
+          ...target,
+          lastMessage: {
+            ...target.lastMessage!,
+            content: 'This message was deleted',
+          },
+        };
+        const next = [...list];
+        next[idx] = nextConv;
+        void saveCachedConversation(userId, nextConv);
+        return next;
+      }
+    );
+  }
+
   void patchCachedMessageStatus(userId, [payload.id], (m) => ({
     ...m,
     deletedAt,
@@ -260,6 +370,7 @@ export function syncMessageDeliveredCaches(
   payload: { conversationId: string; messageIds: string[]; userId?: string }
 ): void {
   if (!userId || payload.messageIds.length === 0) return;
+  const idSet = new Set(payload.messageIds);
   queryClient.setQueryData<ThreadMessagesCacheData>(
     queryKeys.messages(userId, payload.conversationId),
     (prev) => {
@@ -267,7 +378,7 @@ export function syncMessageDeliveredCaches(
       return {
         ...prev,
         messages: prev.messages.map((m) => {
-          if (!payload.messageIds.includes(m.id)) return m;
+          if (!idSet.has(m.id)) return m;
           const nextDeliveredTo =
             payload.userId && !m.deliveredTo.includes(payload.userId)
               ? [...m.deliveredTo, payload.userId]
@@ -295,40 +406,69 @@ export function syncMessageReadCaches(
   userId: string,
   payload: { conversationId: string; messageIds: string[]; userId: string }
 ): void {
-  if (!userId || payload.messageIds.length === 0) return;
-  queryClient.setQueryData<ThreadMessagesCacheData>(
-    queryKeys.messages(userId, payload.conversationId),
-    (prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        messages: prev.messages.map((m) =>
-          payload.messageIds.includes(m.id)
-            ? {
-                ...m,
-                deliveryStatus: 'read',
-                deliveredTo: m.deliveredTo.includes(payload.userId)
-                  ? m.deliveredTo
-                  : [...m.deliveredTo, payload.userId],
-                readBy: m.readBy.includes(payload.userId)
-                  ? m.readBy
-                  : [...m.readBy, payload.userId],
-              }
-            : m
-        ),
-      };
+  if (!userId) return;
+
+  if (payload.messageIds.length > 0) {
+    const idSet = new Set(payload.messageIds);
+    queryClient.setQueryData<ThreadMessagesCacheData>(
+      queryKeys.messages(userId, payload.conversationId),
+      (prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          messages: prev.messages.map((m) =>
+            idSet.has(m.id)
+              ? {
+                  ...m,
+                  deliveryStatus: 'read',
+                  deliveredTo: m.deliveredTo.includes(payload.userId)
+                    ? m.deliveredTo
+                    : [...m.deliveredTo, payload.userId],
+                  readBy: m.readBy.includes(payload.userId)
+                    ? m.readBy
+                    : [...m.readBy, payload.userId],
+                }
+              : m
+          ),
+        };
+      }
+    );
+    void patchCachedMessageStatus(userId, payload.messageIds, (m) => ({
+      ...m,
+      deliveryStatus: 'read',
+      deliveredTo: m.deliveredTo.includes(payload.userId)
+        ? m.deliveredTo
+        : [...m.deliveredTo, payload.userId],
+      readBy: m.readBy.includes(payload.userId)
+        ? m.readBy
+        : [...m.readBy, payload.userId],
+    }));
+  }
+
+  if (payload.userId === userId) {
+    for (const filter of CONVERSATION_FILTERS) {
+      queryClient.setQueryData<Conversation[]>(
+        queryKeys.conversations(userId, filter),
+        (list) => {
+          if (!list) return list;
+          if (filter === 'unread') {
+            return list.filter((c) => c.id !== payload.conversationId);
+          }
+          const idx = list.findIndex((c) => c.id === payload.conversationId);
+          if (idx < 0 || list[idx].unreadCount === 0) return list;
+          const nextConv = { ...list[idx], unreadCount: 0 };
+          const next = [...list];
+          next[idx] = nextConv;
+          void saveCachedConversation(userId, nextConv);
+          return next;
+        }
+      );
     }
-  );
-  void patchCachedMessageStatus(userId, payload.messageIds, (m) => ({
-    ...m,
-    deliveryStatus: 'read',
-    deliveredTo: m.deliveredTo.includes(payload.userId)
-      ? m.deliveredTo
-      : [...m.deliveredTo, payload.userId],
-    readBy: m.readBy.includes(payload.userId)
-      ? m.readBy
-      : [...m.readBy, payload.userId],
-  }));
+    queryClient.setQueryData<Conversation>(
+      queryKeys.conversation(userId, payload.conversationId),
+      (prev) => (prev && prev.unreadCount !== 0 ? { ...prev, unreadCount: 0 } : prev)
+    );
+  }
 }
 
 export function syncReactionCaches(

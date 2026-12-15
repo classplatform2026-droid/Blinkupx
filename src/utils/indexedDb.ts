@@ -608,18 +608,33 @@ export async function getCachedMessages(
       [ownerUserId, conversationId, ''],
       [ownerUserId, conversationId, '\uffff']
     );
-    const records = (await requestToPromise(index.getAll(range))) as StoredMessageRecord[];
-    const sorted = records
-      .filter((r) => now - (r.cachedAt || now) <= MESSAGE_RETENTION_MS)
-      .map((r) => r.data)
-      .sort((a, b) => {
-        const diff = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-        return diff !== 0 ? diff : a.id.localeCompare(b.id);
-      });
-    if (sorted.length > limit) {
-      return sorted.slice(sorted.length - limit);
-    }
-    return sorted;
+
+    const collected = await new Promise<Message[]>((resolve, reject) => {
+      const items: Message[] = [];
+      const req = index.openCursor(range, 'prev');
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve(items);
+          return;
+        }
+        const rec = cursor.value as StoredMessageRecord;
+        if (now - (rec.cachedAt || now) <= MESSAGE_RETENTION_MS) {
+          items.push(rec.data);
+          if (items.length >= limit) {
+            resolve(items);
+            return;
+          }
+        }
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    return collected.reverse().sort((a, b) => {
+      const diff = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      return diff !== 0 ? diff : a.id.localeCompare(b.id);
+    });
   } catch {
     return [];
   }

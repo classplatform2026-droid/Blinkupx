@@ -24,6 +24,7 @@ interface ChatListItemProps {
   typingText?: string;
   typingTone?: 'accent' | 'lime';
   onSelect: () => void;
+  onPrefetch?: () => void;
   onAction: (action: 'pin' | 'unpin' | 'mute' | 'unmute' | 'archive' | 'delete') => void;
 }
 
@@ -34,6 +35,7 @@ export function ChatListItem({
   typingText,
   typingTone = 'accent',
   onSelect,
+  onPrefetch,
   onAction,
 }: ChatListItemProps) {
   const { user } = useAuth();
@@ -87,6 +89,8 @@ export function ChatListItem({
     <>
       <div
         onContextMenu={handleContextMenu}
+        onMouseEnter={() => onPrefetch?.()}
+        onPointerDown={() => onPrefetch?.()}
         onTouchStart={handleTouchStart}
         onTouchEnd={clearLongPress}
         onTouchMove={clearLongPress}

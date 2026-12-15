@@ -49,53 +49,57 @@ export async function globalSearch(req: AuthenticatedRequest, res: Response) {
         deletedAt: null,
       },
     },
-  }).select('_id type name avatar participants');
+  })
+    .select('_id type name avatar participants.userId')
+    .lean();
 
   const convIds = myConvs.map((c) => c._id);
   const convMap = new Map(myConvs.map((c) => [c._id.toString(), c]));
 
-  let messages: Array<{
-    id: string;
-    conversationId: string;
-    conversationName: string;
-    conversationType: string;
-    content: string;
-    senderName: string;
-    createdAt: Date;
-  }> = [];
+  const runMessagesSearch = async () => {
+    if (filter !== 'all' && filter !== 'messages') return [];
+    if (convIds.length === 0) return [];
 
-  if (filter === 'all' || filter === 'messages') {
     const matchedMsgs = await Message.find({
       conversationId: { $in: convIds },
       deletedAt: null,
       deletedFor: { $ne: new Types.ObjectId(userId) },
       content: regex,
     })
+      .select('_id conversationId senderId senderType content createdAt')
       .sort({ createdAt: -1 })
       .limit(30)
-      .populate('senderId', 'fullName username');
+      .populate('senderId', 'fullName username')
+      .lean();
 
-    // Resolve direct conversation peer names
+    if (matchedMsgs.length === 0) return [];
+
+    // Resolve only direct peer names actually present in matched messages
     const peerIds = new Set<string>();
-    for (const conv of myConvs) {
-      if (conv.type === 'direct') {
+    for (const m of matchedMsgs) {
+      const conv = convMap.get(m.conversationId.toString());
+      if (conv?.type === 'direct') {
         const peer = conv.participants.find((p) => p.userId.toString() !== userId);
         if (peer) peerIds.add(peer.userId.toString());
       }
     }
-    const peerUsers = await User.find({ _id: { $in: Array.from(peerIds) } }).select(
-      'fullName username'
-    );
+
+    const peerUsers =
+      peerIds.size > 0
+        ? await User.find({ _id: { $in: Array.from(peerIds) } })
+            .select('fullName')
+            .lean()
+        : [];
     const peerNameMap = new Map(peerUsers.map((u) => [u._id.toString(), u.fullName]));
 
-    messages = matchedMsgs.map((m) => {
+    return matchedMsgs.map((m) => {
       const conv = convMap.get(m.conversationId.toString());
       let convName = conv?.name || 'Conversation';
       if (conv?.type === 'direct') {
         const peer = conv.participants.find((p) => p.userId.toString() !== userId);
         convName = (peer && peerNameMap.get(peer.userId.toString())) || 'Direct Chat';
       }
-      const sender = m.senderId as unknown as { fullName?: string };
+      const sender = m.senderId as unknown as { fullName?: string } | null;
       return {
         id: m._id.toString(),
         conversationId: m.conversationId.toString(),
@@ -109,44 +113,57 @@ export async function globalSearch(req: AuthenticatedRequest, res: Response) {
         createdAt: m.createdAt,
       };
     });
-  }
+  };
 
-  let people: SerializedPublicUser[] = [];
-  if (filter === 'all' || filter === 'people') {
+  const runPeopleSearch = async (): Promise<SerializedPublicUser[]> => {
+    if (filter !== 'all' && filter !== 'people') return [];
     const users = await User.find({
       _id: { $ne: new Types.ObjectId(userId) },
       isVerified: true,
       $or: [{ fullName: regex }, { username: regex }],
     })
       .select(PUBLIC_USER_SELECT)
-      .limit(20);
+      .limit(20)
+      .lean();
+    if (users.length === 0) return [];
     const viewerContext = await getViewerRelationshipContext(
       userId,
       users.map((u) => u._id.toString())
     );
-    people = users.map((u) => serializeUserWithPrivacy(u, viewerContext));
-  }
+    return users.map((u) => serializeUserWithPrivacy(u, viewerContext));
+  };
 
-  let groups: Array<{
-    id: string;
-    conversationId: string;
-    communityId: string | null;
-    name: string;
-    avatar: string;
-    memberCount: number;
-    kind: 'group' | 'community';
-  }> = [];
-  if (filter === 'all' || filter === 'groups') {
-    const matchedGroups = await Conversation.find({
-      _id: { $in: convIds },
-      type: { $in: ['group', 'community'] },
-      name: regex,
-    }).limit(20);
+  const runGroupsSearch = async () => {
+    const groups: Array<{
+      id: string;
+      conversationId: string;
+      communityId: string | null;
+      name: string;
+      avatar: string;
+      memberCount: number;
+      kind: 'group' | 'community';
+    }> = [];
+    if (filter !== 'all' && filter !== 'groups') return groups;
 
-    const matchedCommunities = await Community.find({
-      $or: [{ privacy: 'public' }, { 'members.userId': new Types.ObjectId(userId) }],
-      name: regex,
-    }).limit(20);
+    const [matchedGroups, matchedCommunities] = await Promise.all([
+      convIds.length > 0
+        ? Conversation.find({
+            _id: { $in: convIds },
+            type: { $in: ['group', 'community'] },
+            name: regex,
+          })
+            .select('_id communityId name avatar participants.userId')
+            .limit(20)
+            .lean()
+        : Promise.resolve([]),
+      Community.find({
+        $or: [{ privacy: 'public' }, { 'members.userId': new Types.ObjectId(userId) }],
+        name: regex,
+      })
+        .select('_id conversationId name image members.userId')
+        .limit(20)
+        .lean(),
+    ]);
 
     const seenConvIds = new Set<string>();
     for (const g of matchedGroups) {
@@ -174,7 +191,14 @@ export async function globalSearch(req: AuthenticatedRequest, res: Response) {
         });
       }
     }
-  }
+    return groups;
+  };
+
+  const [messages, people, groups] = await Promise.all([
+    runMessagesSearch(),
+    runPeopleSearch(),
+    runGroupsSearch(),
+  ]);
 
   res.json({
     success: true,
@@ -221,7 +245,7 @@ export async function accessLocalMedia(req: Request, res: Response) {
     if (token) {
       try {
         const decoded = jwt.verify(token, env.jwtSecret) as JwtPayload;
-        const user = await User.findById(decoded.sub).select('isVerified');
+        const user = await User.findById(decoded.sub).select('isVerified').lean();
         authorized = Boolean(user && user.isVerified);
       } catch {
         authorized = false;

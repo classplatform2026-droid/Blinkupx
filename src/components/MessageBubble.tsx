@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -133,7 +133,7 @@ interface MessageBubbleProps {
   onDismissFailed?: (message: Message) => void;
 }
 
-export function MessageBubble({
+function MessageBubbleComponent({
   message,
   isOwn,
   isGroup,
@@ -174,6 +174,21 @@ export function MessageBubble({
   const hasTriggeredRef = useRef(false);
   const suppressClickRef = useRef(false);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fallbackUrlsRef = useRef<Record<number, string>>({});
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      Object.values(fallbackUrlsRef.current).forEach((url) => {
+        if (url && url.startsWith('blob:')) {
+          URL.revokeObjectURL(url);
+        }
+      });
+      fallbackUrlsRef.current = {};
+    };
+  }, []);
 
   const tryAuthenticatedMediaFallback = async (idx: number) => {
     if (message.deliveryStatus === 'sending' || message.deliveryStatus === 'failed') {
@@ -183,6 +198,13 @@ export function MessageBubble({
     setFallbackUrls((prev) => ({ ...prev, [idx]: '' }));
     try {
       const blobUrl = await mediaApi.fetchAttachmentBlobUrl(message.id, idx);
+      if (!isMountedRef.current) {
+        if (blobUrl.startsWith('blob:')) {
+          URL.revokeObjectURL(blobUrl);
+        }
+        return;
+      }
+      fallbackUrlsRef.current[idx] = blobUrl;
       setFallbackUrls((prev) => ({ ...prev, [idx]: blobUrl }));
     } catch {
       // Leave empty to indicate unavailable
@@ -519,7 +541,9 @@ export function MessageBubble({
     return (
       <div
         key={`${att.url}-${originalIndex}`}
-        className={`relative overflow-hidden rounded-xl bg-black ${extraClass}`}
+        className={`relative overflow-hidden rounded-xl bg-[#202020] ${
+          visualMedia.length === 1 ? 'min-h-[140px]' : ''
+        } ${extraClass}`}
       >
         {fallbackUrls[originalIndex] === '' ? (
           <div className="w-full h-full min-h-[110px] px-3 py-4 bg-[#181818]/40 text-xs text-[#999999] flex flex-col items-center justify-center gap-1">
@@ -558,10 +582,12 @@ export function MessageBubble({
             <img
               src={resolvedUrl}
               alt={att.fileName || 'Shared image'}
+              loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               onError={() => tryAuthenticatedMediaFallback(originalIndex)}
               className={`w-full object-cover ${
-                visualMedia.length === 1 ? 'max-h-72' : 'h-full'
+                visualMedia.length === 1 ? 'max-h-72 min-h-[140px]' : 'h-full'
               }`}
             />
           </button>
@@ -1321,3 +1347,15 @@ export function MessageBubble({
     </div>
   );
 }
+
+export const MessageBubble = React.memo(
+  MessageBubbleComponent,
+  (prev, next) =>
+    prev.message === next.message &&
+    prev.isOwn === next.isOwn &&
+    prev.isGroup === next.isGroup &&
+    prev.senderRole === next.senderRole &&
+    prev.canModerate === next.canModerate &&
+    prev.highlighted === next.highlighted &&
+    prev.compact === next.compact
+);

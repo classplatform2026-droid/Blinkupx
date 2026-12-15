@@ -29,8 +29,11 @@ import { extractAndFetchLinkPreviews, extractUrlStubs } from '../utils/linkPrevi
 import { resolveUserSettings } from '../utils/serializers.ts';
 import { sendMessageSchema } from '../validators/schemas.ts';
 
-export function serializeMessage(msg: IMessage, viewerContext?: ViewerRelationshipContext) {
-  const isAi = isAiMessageLike(msg);
+export function serializeMessage(
+  msg: IMessage | (Record<string, any> & { _id: { toString(): string } }),
+  viewerContext?: ViewerRelationshipContext
+) {
+  const isAi = isAiMessageLike(msg as IMessage);
   const rawSender = msg.senderId as unknown;
   const senderObj =
     !isAi && typeof rawSender === 'object' && rawSender !== null && 'fullName' in rawSender
@@ -87,7 +90,7 @@ export function serializeMessage(msg: IMessage, viewerContext?: ViewerRelationsh
       : null,
     content: isDeleted ? 'This message was deleted' : msg.content,
     messageType: msg.messageType,
-    attachments: isDeleted ? [] : msg.attachments,
+    attachments: isDeleted ? [] : msg.attachments || [],
     links: isDeleted ? [] : msg.links || [],
     replyTo: replyObj
       ? {
@@ -103,7 +106,7 @@ export function serializeMessage(msg: IMessage, viewerContext?: ViewerRelationsh
             : serializeMessageMentions(replyObj.mentions),
         }
       : null,
-    forwardedFrom: isDeleted ? null : msg.forwardedFrom,
+    forwardedFrom: isDeleted ? null : msg.forwardedFrom || null,
     mentions: isDeleted ? [] : serializeMessageMentions(msg.mentions),
     callEvent:
       !isDeleted && msg.callEvent && msg.callEvent.callId
@@ -126,14 +129,14 @@ export function serializeMessage(msg: IMessage, viewerContext?: ViewerRelationsh
         : undefined,
     reactions: isDeleted
       ? []
-      : msg.reactions.map((r) => ({
+      : (msg.reactions || []).map((r: { emoji: string; userIds?: Array<{ toString(): string }> }) => ({
           emoji: r.emoji,
-          userIds: r.userIds.map((id) => id.toString()),
+          userIds: (r.userIds || []).map((id) => id.toString()),
         })),
-    editedAt: msg.editedAt,
-    deletedAt: msg.deletedAt,
-    deliveredTo: msg.deliveredTo.map((id) => id.toString()),
-    readBy: msg.readBy.map((id) => id.toString()),
+    editedAt: msg.editedAt || null,
+    deletedAt: msg.deletedAt || null,
+    deliveredTo: (msg.deliveredTo || []).map((id: { toString(): string }) => id.toString()),
+    readBy: (msg.readBy || []).map((id: { toString(): string }) => id.toString()),
     deliveryStatus: msg.deliveryStatus,
     createdAt: msg.createdAt,
   };

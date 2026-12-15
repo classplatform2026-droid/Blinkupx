@@ -292,13 +292,19 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
         });
       }
       acknowledgeDelivered(msg);
-      syncIncomingMessageCaches(currentUserId, msg);
-      invalidateConversationQueries(currentUserId);
+      const focused = parseFocusedRoute(pathnameRef.current);
+      const activelyViewing =
+        getIsPageVisible() && focused.conversationId === msg.conversationId;
+      const foundInList = syncIncomingMessageCaches(currentUserId, msg, {
+        activelyViewing,
+      });
+      if (!foundInList) {
+        invalidateConversationQueries(currentUserId);
+      }
     });
 
     s.on('message:edit', (updated: Message) => {
       syncMessageEditCaches(currentUserId, updated);
-      invalidateConversationQueries(currentUserId);
     });
 
     s.on(
@@ -312,7 +318,6 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
       'message:delete',
       (payload: { id: string; conversationId: string; deletedAt: string }) => {
         syncMessageDeleteCaches(currentUserId, payload);
-        invalidateConversationQueries(currentUserId);
       }
     );
 
@@ -327,7 +332,6 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
       'message:read',
       (payload: { conversationId: string; messageIds: string[]; userId: string }) => {
         syncMessageReadCaches(currentUserId, payload);
-        invalidateConversationQueries(currentUserId);
       }
     );
 
@@ -346,7 +350,19 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
       (payload: { conversationId?: string; message?: Message }) => {
         if (payload?.message) {
           acknowledgeDelivered(payload.message);
-          syncIncomingMessageCaches(currentUserId, payload.message);
+          const focused = parseFocusedRoute(pathnameRef.current);
+          const activelyViewing =
+            getIsPageVisible() &&
+            focused.conversationId === payload.message.conversationId;
+          const foundInList = syncIncomingMessageCaches(
+            currentUserId,
+            payload.message,
+            { activelyViewing }
+          );
+          if (!foundInList) {
+            invalidateConversationQueries(currentUserId, payload.conversationId);
+          }
+          return;
         }
         invalidateConversationQueries(currentUserId, payload?.conversationId);
       }

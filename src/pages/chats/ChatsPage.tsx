@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Archive,
@@ -17,17 +17,21 @@ import { formatTypingLabel } from '../../components/TypingIndicator';
 import { useAuth } from '../../context/AuthContext';
 import { useSocket } from '../../context/SocketContext';
 import { useToast } from '../../context/ToastContext';
-import { conversationApi, extractApiError } from '../../services/api';
+import { MESSAGE_PAGE_SIZE } from '../../hooks/usePaginatedConversationMessages';
+import { conversationApi, extractApiError, messageApi } from '../../services/api';
 import type { Conversation } from '../../types';
 import {
   getCachedConversations,
   saveCachedConversation,
   saveCachedConversations,
+  saveCachedMessages,
+  saveCachedThreadMeta,
 } from '../../utils/indexedDb';
 import {
   CACHE_TIMES,
   queryKeys,
   removeConversationFromCaches,
+  type ThreadMessagesCacheData,
 } from '../../utils/queryClient';
 import { MessageScreen } from './MessageScreen';
 
@@ -96,6 +100,67 @@ export function ChatsPage() {
     queryError && conversations.length === 0
       ? extractApiError(queryError).message
       : null;
+
+  const prefetchThread = useCallback(
+    (conv: Conversation) => {
+      if (!userId || !conv?.id) return;
+      qc.setQueryData(queryKeys.conversation(userId, conv.id), conv);
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const existing = qc.getQueryData<ThreadMessagesCacheData>(
+        queryKeys.messages(userId, conv.id)
+      );
+      const isFresh =
+        existing &&
+        existing.fetchedAt > 0 &&
+        Date.now() - existing.fetchedAt < CACHE_TIMES.messages.staleTime &&
+        (!conv.lastMessage?.messageId ||
+          existing.messages.some((m) => m.id === conv.lastMessage?.messageId));
+      if (isFresh) return;
+
+      void qc.prefetchQuery({
+        queryKey: queryKeys.messages(userId, conv.id),
+        staleTime: CACHE_TIMES.messages.staleTime,
+        queryFn: async () => {
+          const data = await messageApi.list(conv.id, { limit: MESSAGE_PAGE_SIZE });
+          const fetchedAt = Date.now();
+          const latestMsg = data.messages[data.messages.length - 1];
+          void saveCachedMessages(userId, data.messages);
+          void saveCachedThreadMeta(userId, conv.id, {
+            hasMore: data.hasMore,
+            nextCursor: data.nextCursor ?? null,
+            latestMessageId: latestMsg?.id || null,
+            fetchedAt,
+          });
+          return {
+            messages: data.messages,
+            hasMore: data.hasMore,
+            nextCursor: data.nextCursor ?? null,
+            hasNewer: false,
+            fetchedAt,
+          } satisfies ThreadMessagesCacheData;
+        },
+      });
+    },
+    [userId, qc]
+  );
+
+  // Seed individual conversation caches and warm top 3 active threads silently
+  useEffect(() => {
+    if (!userId || conversations.length === 0) return;
+    for (const conv of conversations) {
+      if (!qc.getQueryData(queryKeys.conversation(userId, conv.id))) {
+        qc.setQueryData(queryKeys.conversation(userId, conv.id), conv);
+      }
+    }
+    if (!queryConversations || queryConversations.length === 0) return;
+    const timer = setTimeout(() => {
+      for (const conv of queryConversations.slice(0, 3)) {
+        prefetchThread(conv);
+      }
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [userId, conversations, queryConversations, qc, prefetchThread]);
 
   useEffect(() => {
     if (!userId) return;
@@ -316,7 +381,11 @@ export function ChatsPage() {
                   online={getOnlineStatus(conv)}
                   typingText={typingText}
                   typingTone={aiStatus?.status === 'thinking' ? 'lime' : 'accent'}
-                  onSelect={() => navigate(`/chats/${conv.id}`)}
+                  onPrefetch={() => prefetchThread(conv)}
+                  onSelect={() => {
+                    prefetchThread(conv);
+                    navigate(`/chats/${conv.id}`);
+                  }}
                   onAction={(action) => handleConversationAction(conv.id, action)}
                 />
               );

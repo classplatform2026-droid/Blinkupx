@@ -105,7 +105,8 @@ export async function listCallHistory(req: AuthenticatedRequest, res: Response) 
   const logs = await CallHistory.find(query)
     .populate('contactId', PUBLIC_USER_SELECT)
     .sort({ createdAt: -1 })
-    .limit(100);
+    .limit(100)
+    .lean();
 
   const contactIds = Array.from(
     new Set(

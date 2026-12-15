@@ -21,76 +21,77 @@ import { BLINK_AI_SERIALIZED_SENDER } from '../services/ai/blinkIdentity.ts';
 import { createConversationSchema } from '../validators/schemas.ts';
 
 async function formatConversation(
-  conv: IConversation,
+  conv: IConversation | (Record<string, any> & { _id: Types.ObjectId }),
   currentUserId: string,
   sharedContext?: ViewerRelationshipContext
 ) {
   const selfPart = conv.participants.find(
-    (p) => p.userId.toString() === currentUserId
+    (p: { userId: { toString(): string } }) => p.userId.toString() === currentUserId
   );
 
-  const participantIds = conv.participants.map((p) => p.userId);
-  const users = await User.find({ _id: { $in: participantIds } }).select(
-    PUBLIC_USER_SELECT
-  );
-  const context =
-    sharedContext ||
-    (await getViewerRelationshipContext(
-      currentUserId,
-      users.map((u) => u._id.toString())
-    ));
+  const participantIds = conv.participants.map((p: { userId: Types.ObjectId }) => p.userId);
+  const participantIdStrings = participantIds.map((id: Types.ObjectId) => id.toString());
+
+  const [users, context, community, unreadCount, pinnedDoc] = await Promise.all([
+    User.find({ _id: { $in: participantIds } }).select(PUBLIC_USER_SELECT).lean(),
+    sharedContext
+      ? Promise.resolve(sharedContext)
+      : getViewerRelationshipContext(currentUserId, participantIdStrings),
+    conv.communityId
+      ? Community.findById(conv.communityId).select('members').lean()
+      : Promise.resolve(null),
+    Message.countDocuments({
+      conversationId: conv._id,
+      senderId: { $ne: currentUserId },
+      createdAt: { $gt: selfPart?.lastReadAt || new Date(0) },
+      deletedAt: null,
+      deletedFor: { $ne: currentUserId },
+      $or: [
+        { messageType: { $ne: 'call_event' } },
+        { messageType: 'call_event', 'callEvent.callStatus': 'missed' },
+      ],
+    }),
+    conv.pinnedMessageId
+      ? Message.findById(conv.pinnedMessageId)
+          .populate('senderId', 'fullName username avatar')
+          .lean()
+      : Promise.resolve(null),
+  ]);
+
   const userMap = new Map(
     users.map((u) => [u._id.toString(), serializeUserWithPrivacy(u, context)])
   );
 
-  let communityRoles: Record<string, string> = {};
-  if (conv.communityId) {
-    const community = await Community.findById(conv.communityId).select('members');
-    if (community) {
-      for (const m of community.members) {
-        communityRoles[m.userId.toString()] = m.role;
-      }
+  const communityRoles: Record<string, string> = {};
+  if (community) {
+    for (const m of community.members) {
+      communityRoles[m.userId.toString()] = m.role;
     }
   }
 
-  const participants = conv.participants.map((p) => ({
-    userId: p.userId.toString(),
-    role: communityRoles[p.userId.toString()] || p.role,
-    user: userMap.get(p.userId.toString()) || null,
-    lastReadAt: p.lastReadAt,
-  }));
+  const participants = conv.participants.map(
+    (p: { userId: { toString(): string }; role: string; lastReadAt: Date }) => ({
+      userId: p.userId.toString(),
+      role: communityRoles[p.userId.toString()] || p.role,
+      user: userMap.get(p.userId.toString()) || null,
+      lastReadAt: p.lastReadAt,
+    })
+  );
 
   const peer =
     conv.type === 'direct'
-      ? participants.find((p) => p.userId !== currentUserId)?.user || null
+      ? participants.find((p: { userId: string }) => p.userId !== currentUserId)?.user || null
       : null;
 
-  const unreadCount = await Message.countDocuments({
-    conversationId: conv._id,
-    senderId: { $ne: currentUserId },
-    createdAt: { $gt: selfPart?.lastReadAt || new Date(0) },
-    deletedAt: null,
-    deletedFor: { $ne: currentUserId },
-    $or: [
-      { messageType: { $ne: 'call_event' } },
-      { messageType: 'call_event', 'callEvent.callStatus': 'missed' },
-    ],
-  });
-
   let pinnedMessage = null;
-  if (conv.pinnedMessageId) {
-    const pm = await Message.findById(conv.pinnedMessageId)
-      .populate('senderId', 'fullName username avatar')
-      .lean();
-    if (pm && !pm.deletedAt) {
-      pinnedMessage = {
-        id: pm._id.toString(),
-        content: pm.content,
-        messageType: pm.messageType,
-        mentions: serializeMessageMentions(pm.mentions),
-        sender: pm.senderType === 'ai' ? BLINK_AI_SERIALIZED_SENDER : pm.senderId,
-      };
-    }
+  if (pinnedDoc && !pinnedDoc.deletedAt) {
+    pinnedMessage = {
+      id: pinnedDoc._id.toString(),
+      content: pinnedDoc.content,
+      messageType: pinnedDoc.messageType,
+      mentions: serializeMessageMentions(pinnedDoc.mentions),
+      sender: pinnedDoc.senderType === 'ai' ? BLINK_AI_SERIALIZED_SENDER : pinnedDoc.senderId,
+    };
   }
 
   return {
@@ -144,8 +145,16 @@ export async function listConversations(req: AuthenticatedRequest, res: Response
     query.type = { $in: ['group', 'community'] };
   }
 
-  const convs = await Conversation.find(query).sort({ updatedAt: -1 }).limit(100);
-  const formatted = await Promise.all(convs.map((c) => formatConversation(c, userId)));
+  const convs = await Conversation.find(query).sort({ updatedAt: -1 }).limit(100).lean();
+  const allParticipantIds = Array.from(
+    new Set(
+      convs.flatMap((c) => c.participants.map((p) => p.userId.toString()))
+    )
+  );
+  const sharedContext = await getViewerRelationshipContext(userId, allParticipantIds);
+  const formatted = await Promise.all(
+    convs.map((c) => formatConversation(c, userId, sharedContext))
+  );
 
   let filtered = formatted;
   if (filter === 'archived') {
@@ -266,7 +275,7 @@ export async function getConversation(req: AuthenticatedRequest, res: Response) 
   const conv = await Conversation.findOne({
     _id: req.params.id,
     'participants.userId': new Types.ObjectId(userId),
-  });
+  }).lean();
 
   if (!conv) {
     throw new AppError('Conversation not found or access denied.', 404, 'CONVERSATION_NOT_FOUND');
@@ -486,7 +495,9 @@ export async function getSharedMedia(req: AuthenticatedRequest, res: Response) {
   const conv = await Conversation.findOne({
     _id: id,
     'participants.userId': new Types.ObjectId(userId),
-  }).select('_id');
+  })
+    .select('_id')
+    .lean();
 
   if (!conv) {
     throw new AppError('Conversation not found or access denied.', 404, 'CONVERSATION_NOT_FOUND');
@@ -502,9 +513,11 @@ export async function getSharedMedia(req: AuthenticatedRequest, res: Response) {
       { content: /(?:https?:\/\/|www\.)/i },
     ],
   })
+    .select('senderId content messageType attachments links createdAt')
     .sort({ createdAt: -1 })
     .limit(400)
-    .populate('senderId', 'fullName username avatar');
+    .populate('senderId', 'fullName username avatar')
+    .lean();
 
   type MediaEntry = {
     id: string;

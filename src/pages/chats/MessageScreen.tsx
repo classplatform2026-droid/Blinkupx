@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -63,6 +63,7 @@ import {
   syncMessageDeleteCaches,
   syncMessageEditCaches,
   syncReactionCaches,
+  type ThreadMessagesCacheData,
 } from '../../utils/queryClient';
 
 export function MessageScreen({ conversationId }: { conversationId: string }) {
@@ -144,12 +145,26 @@ export function MessageScreen({ conversationId }: { conversationId: string }) {
     onScrollToBottom: () => scrollToBottom('smooth'),
   });
 
+  const socketRef = useRef(socket);
+  useEffect(() => {
+    socketRef.current = socket;
+  }, [socket]);
+
   const emitReadIfVisible = useCallback(() => {
-    if (!socket) return;
+    const activeSocket = socketRef.current;
+    if (!activeSocket) return;
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
       return;
     }
-    socket.emit('message:read', { conversationId });
+    activeSocket.emit('message:read', { conversationId });
+  }, [conversationId]);
+
+  useEffect(() => {
+    if (!socket) return;
+    socket.emit('group:join', { conversationId });
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      socket.emit('message:read', { conversationId });
+    }
   }, [socket, conversationId]);
 
   const loadThread = useCallback(async () => {
@@ -162,21 +177,34 @@ export function MessageScreen({ conversationId }: { conversationId: string }) {
       const memConv = qc.getQueryData<Conversation>(
         queryKeys.conversation(userId, conversationId)
       );
-      const cachedConv =
-        memConv || (await getCachedConversationById(userId, conversationId));
-      if (cachedConv) {
-        setConversation(cachedConv);
+      if (memConv) {
+        setConversation(memConv);
         hydrated = true;
         setLoading(false);
       }
 
-      const cacheRes = await hydrateCachedThread(cachedConv?.lastMessage?.messageId);
+      const [cachedConv, cacheRes] = await Promise.all([
+        memConv ? Promise.resolve(memConv) : getCachedConversationById(userId, conversationId),
+        hydrateCachedThread(memConv?.lastMessage?.messageId),
+      ]);
+
+      if (cachedConv && !memConv) {
+        setConversation(cachedConv);
+        hydrated = true;
+        setLoading(false);
+      }
       if (cacheRes.hydrated) {
         hydrated = true;
         hydratedIds = cacheRes.hydratedIds;
         setLoading(false);
       }
-      skipMessagesFetch = cacheRes.skipNetworkFetch && Boolean(cachedConv);
+
+      const staleByConvLastMsg = Boolean(
+        cachedConv?.lastMessage?.messageId &&
+          !hydratedIds.has(cachedConv.lastMessage.messageId)
+      );
+      skipMessagesFetch =
+        cacheRes.skipNetworkFetch && Boolean(cachedConv) && !staleByConvLastMsg;
     }
 
     if (!hydrated) {
@@ -184,34 +212,68 @@ export function MessageScreen({ conversationId }: { conversationId: string }) {
     }
 
     try {
-      const convData = await qc.fetchQuery({
-        queryKey: queryKeys.conversation(userId || 'anon', conversationId),
-        staleTime: CACHE_TIMES.conversationDetail.staleTime,
-        queryFn: () => conversationApi.getById(conversationId),
-      });
+      const isOffline =
+        typeof navigator !== 'undefined' && navigator.onLine === false;
+      const eagerFetchMessages = !isOffline && (!skipMessagesFetch || Boolean(highlightId));
+
+      const fetchLatestMessages = async () => {
+        if (highlightId) {
+          return messageApi
+            .getAround(conversationId, highlightId)
+            .catch(() => messageApi.list(conversationId, { limit: MESSAGE_PAGE_SIZE }));
+        }
+        const cachedQuery = await qc.fetchQuery<ThreadMessagesCacheData>({
+          queryKey: queryKeys.messages(userId || 'anon', conversationId),
+          staleTime: 2_000,
+          queryFn: async () => {
+            const data = await messageApi.list(conversationId, {
+              limit: MESSAGE_PAGE_SIZE,
+            });
+            return {
+              messages: data.messages,
+              hasMore: data.hasMore,
+              nextCursor: data.nextCursor ?? null,
+              hasNewer: false,
+              fetchedAt: Date.now(),
+            };
+          },
+        });
+        return {
+          messages: cachedQuery.messages,
+          hasMore: cachedQuery.hasMore,
+          nextCursor: cachedQuery.nextCursor,
+          hasNewer: Boolean(cachedQuery.hasNewer),
+        };
+      };
+
+      const [convData, eagerMsgData] = await Promise.all([
+        qc.fetchQuery({
+          queryKey: queryKeys.conversation(userId || 'anon', conversationId),
+          staleTime: CACHE_TIMES.conversationDetail.staleTime,
+          queryFn: () => conversationApi.getById(conversationId),
+        }),
+        eagerFetchMessages ? fetchLatestMessages() : Promise.resolve(null),
+      ]);
+
       setConversation(convData);
       if (userId) {
         void saveCachedConversation(userId, convData);
       }
 
-      const isOffline =
-        typeof navigator !== 'undefined' && navigator.onLine === false;
-      const convHasNewerLastMsg = Boolean(
-        !isOffline &&
-          convData.lastMessage?.messageId &&
-          !hydratedIds.has(convData.lastMessage.messageId)
-      );
-      const shouldFetchMessages =
-        !skipMessagesFetch || convHasNewerLastMsg || Boolean(highlightId);
-
-      if (shouldFetchMessages) {
-        const msgData = highlightId
-          ? await messageApi
-              .getAround(conversationId, highlightId)
-              .catch(() => messageApi.list(conversationId, { limit: MESSAGE_PAGE_SIZE }))
-          : await messageApi.list(conversationId, { limit: MESSAGE_PAGE_SIZE });
-
-        await applyServerPage(msgData, { isHighlightView: Boolean(highlightId) });
+      if (eagerMsgData) {
+        await applyServerPage(eagerMsgData, { isHighlightView: Boolean(highlightId) });
+      } else {
+        const convHasNewerLastMsg = Boolean(
+          !isOffline &&
+            convData.lastMessage?.messageId &&
+            !hydratedIds.has(convData.lastMessage.messageId)
+        );
+        if (convHasNewerLastMsg) {
+          const msgData = await messageApi.list(conversationId, {
+            limit: MESSAGE_PAGE_SIZE,
+          });
+          await applyServerPage(msgData, { isHighlightView: false });
+        }
       }
 
       if (highlightId) {
@@ -219,7 +281,7 @@ export function MessageScreen({ conversationId }: { conversationId: string }) {
         setJumpedMessageId(highlightId);
       }
 
-      socket?.emit('group:join', { conversationId });
+      socketRef.current?.emit('group:join', { conversationId });
       emitReadIfVisible();
     } catch (err) {
       if (!hydrated) {
@@ -231,7 +293,6 @@ export function MessageScreen({ conversationId }: { conversationId: string }) {
   }, [
     conversationId,
     highlightId,
-    socket,
     emitReadIfVisible,
     userId,
     qc,
@@ -340,9 +401,10 @@ export function MessageScreen({ conversationId }: { conversationId: string }) {
       userId?: string;
     }) => {
       if (payload.conversationId !== conversationId) return;
+      const idSet = new Set(payload.messageIds);
       setMessages((prev) =>
         prev.map((m) => {
-          if (!payload.messageIds.includes(m.id)) return m;
+          if (!idSet.has(m.id)) return m;
           const nextDeliveredTo =
             payload.userId && !m.deliveredTo.includes(payload.userId)
               ? [...m.deliveredTo, payload.userId]
@@ -362,9 +424,10 @@ export function MessageScreen({ conversationId }: { conversationId: string }) {
       userId: string;
     }) => {
       if (payload.conversationId !== conversationId) return;
+      const idSet = new Set(payload.messageIds);
       setMessages((prev) =>
         prev.map((m) =>
-          payload.messageIds.includes(m.id)
+          idSet.has(m.id)
             ? {
                 ...m,
                 deliveryStatus: 'read',

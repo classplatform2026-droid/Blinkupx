@@ -117,13 +117,15 @@ export async function requireAuth(
     }
 
     const decoded = jwt.verify(token, env.jwtSecret) as JwtPayload;
-    const user = await User.findById(decoded.sub);
+    const user = await User.findById(decoded.sub)
+      .select('-passwordHash -virtualConfig.apiKey')
+      .lean();
 
     if (!user || !user.isVerified) {
       throw new AppError('Account not found or not verified.', 401, 'UNAUTHORIZED');
     }
 
-    req.user = user;
+    req.user = user as unknown as IUser;
     req.userId = user._id.toString();
     if (decoded.impersonatedBy) {
       req.impersonatedBy = decoded.impersonatedBy;
@@ -148,9 +150,11 @@ export async function optionalAuth(
       return next();
     }
     const decoded = jwt.verify(token, env.jwtSecret) as JwtPayload;
-    const user = await User.findById(decoded.sub);
+    const user = await User.findById(decoded.sub)
+      .select('-passwordHash -virtualConfig.apiKey')
+      .lean();
     if (user && user.isVerified) {
-      req.user = user;
+      req.user = user as unknown as IUser;
       req.userId = user._id.toString();
     }
   } catch {

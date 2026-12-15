@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -68,6 +68,7 @@ import {
   syncMessageDeleteCaches,
   syncMessageEditCaches,
   syncReactionCaches,
+  type ThreadMessagesCacheData,
 } from '../../utils/queryClient';
 
 export function GroupChatPage() {
@@ -150,12 +151,26 @@ export function GroupChatPage() {
     onScrollToBottom: () => scrollToBottom('smooth'),
   });
 
+  const socketRef = useRef(socket);
+  useEffect(() => {
+    socketRef.current = socket;
+  }, [socket]);
+
+  useEffect(() => {
+    if (!socket || !convIdForHook) return;
+    socket.emit('group:join', { conversationId: convIdForHook });
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      socket.emit('message:read', { conversationId: convIdForHook });
+    }
+  }, [socket, convIdForHook]);
+
   const loadGroupChat = useCallback(async () => {
     if (!communityId) return;
     setError(null);
     let hydrated = false;
     let skipMessagesFetch = false;
     let hydratedIds = new Set<string>();
+    let knownConvId = '';
 
     if (userId && !highlightId) {
       const memComm = qc.getQueryData<CommunityDetail>(
@@ -166,16 +181,24 @@ export function GroupChatPage() {
         setCommunity(idbComm);
         if (idbComm.isMember && idbComm.conversationId) {
           const cid = idbComm.conversationId;
+          knownConvId = cid;
           const memConv = qc.getQueryData<Conversation>(
             queryKeys.conversation(userId, cid)
           );
-          const idbConv = memConv || (await getCachedConversationById(userId, cid));
-          if (idbConv) {
+          if (memConv) {
+            setConversation(memConv);
+            hydrated = true;
+            setLoading(false);
+          }
+          const [idbConv, cacheRes] = await Promise.all([
+            memConv ? Promise.resolve(memConv) : getCachedConversationById(userId, cid),
+            hydrateCachedThread(memConv?.lastMessage?.messageId),
+          ]);
+          if (idbConv && !memConv) {
             setConversation(idbConv);
             hydrated = true;
             setLoading(false);
           }
-          const cacheRes = await hydrateCachedThread(idbConv?.lastMessage?.messageId);
           if (cacheRes.hydrated) {
             hydrated = true;
             hydratedIds = cacheRes.hydratedIds;
@@ -194,11 +217,58 @@ export function GroupChatPage() {
     }
 
     try {
-      const commData = await qc.fetchQuery({
-        queryKey: queryKeys.community(userId || 'anon', communityId),
-        staleTime: CACHE_TIMES.communityDetail.staleTime,
-        queryFn: () => communityApi.getById(communityId),
-      });
+      const isOffline =
+        typeof navigator !== 'undefined' && navigator.onLine === false;
+
+      const fetchGroupMessages = async (cid: string) => {
+        if (highlightId) {
+          return messageApi
+            .getAround(cid, highlightId)
+            .catch(() => messageApi.list(cid, { limit: MESSAGE_PAGE_SIZE }));
+        }
+        const cachedQuery = await qc.fetchQuery<ThreadMessagesCacheData>({
+          queryKey: queryKeys.messages(userId || 'anon', cid),
+          staleTime: 2_000,
+          queryFn: async () => {
+            const data = await messageApi.list(cid, { limit: MESSAGE_PAGE_SIZE });
+            return {
+              messages: data.messages,
+              hasMore: data.hasMore,
+              nextCursor: data.nextCursor ?? null,
+              hasNewer: false,
+              fetchedAt: Date.now(),
+            };
+          },
+        });
+        return {
+          messages: cachedQuery.messages,
+          hasMore: cachedQuery.hasMore,
+          nextCursor: cachedQuery.nextCursor,
+          hasNewer: Boolean(cachedQuery.hasNewer),
+        };
+      };
+
+      const canPreloadWithKnownConv = Boolean(knownConvId);
+      const eagerMsgAllowed = !isOffline && (!skipMessagesFetch || Boolean(highlightId));
+
+      const [commData, preloadedConv, preloadedMsgs] = await Promise.all([
+        qc.fetchQuery({
+          queryKey: queryKeys.community(userId || 'anon', communityId),
+          staleTime: CACHE_TIMES.communityDetail.staleTime,
+          queryFn: () => communityApi.getById(communityId),
+        }),
+        canPreloadWithKnownConv
+          ? qc.fetchQuery({
+              queryKey: queryKeys.conversation(userId || 'anon', knownConvId),
+              staleTime: CACHE_TIMES.conversationDetail.staleTime,
+              queryFn: () => conversationApi.getById(knownConvId),
+            })
+          : Promise.resolve(null),
+        canPreloadWithKnownConv && eagerMsgAllowed
+          ? fetchGroupMessages(knownConvId)
+          : Promise.resolve(null),
+      ]);
+
       setCommunity(commData);
       if (userId) {
         void saveCachedCommunityDetail(userId, commData);
@@ -206,34 +276,40 @@ export function GroupChatPage() {
 
       if (commData.isMember && commData.conversationId) {
         const cid = commData.conversationId;
-        const convData = await qc.fetchQuery({
-          queryKey: queryKeys.conversation(userId || 'anon', cid),
-          staleTime: CACHE_TIMES.conversationDetail.staleTime,
-          queryFn: () => conversationApi.getById(cid),
-        });
+        const needFreshConv = !preloadedConv || cid !== knownConvId;
+        const needFreshMsgs =
+          !isOffline &&
+          ((!preloadedMsgs && (!skipMessagesFetch || Boolean(highlightId))) ||
+            cid !== knownConvId);
+
+        const [convData, msgData] = await Promise.all([
+          needFreshConv
+            ? qc.fetchQuery({
+                queryKey: queryKeys.conversation(userId || 'anon', cid),
+                staleTime: CACHE_TIMES.conversationDetail.staleTime,
+                queryFn: () => conversationApi.getById(cid),
+              })
+            : Promise.resolve(preloadedConv!),
+          needFreshMsgs ? fetchGroupMessages(cid) : Promise.resolve(preloadedMsgs),
+        ]);
+
         setConversation(convData);
         if (userId) {
           void saveCachedConversation(userId, convData);
         }
 
-        const isOffline =
-          typeof navigator !== 'undefined' && navigator.onLine === false;
-        const convHasNewerLastMsg = Boolean(
-          !isOffline &&
-            convData.lastMessage?.messageId &&
-            !hydratedIds.has(convData.lastMessage.messageId)
-        );
-        const shouldFetchMessages =
-          !skipMessagesFetch || convHasNewerLastMsg || Boolean(highlightId);
-
-        if (shouldFetchMessages) {
-          const msgData = highlightId
-            ? await messageApi
-                .getAround(cid, highlightId)
-                .catch(() => messageApi.list(cid, { limit: MESSAGE_PAGE_SIZE }))
-            : await messageApi.list(cid, { limit: MESSAGE_PAGE_SIZE });
-
+        if (msgData) {
           await applyServerPage(msgData, { isHighlightView: Boolean(highlightId) });
+        } else {
+          const convHasNewerLastMsg = Boolean(
+            !isOffline &&
+              convData.lastMessage?.messageId &&
+              !hydratedIds.has(convData.lastMessage.messageId)
+          );
+          if (convHasNewerLastMsg) {
+            const latestMsgs = await messageApi.list(cid, { limit: MESSAGE_PAGE_SIZE });
+            await applyServerPage(latestMsgs, { isHighlightView: false });
+          }
         }
 
         if (highlightId) {
@@ -241,9 +317,9 @@ export function GroupChatPage() {
           setJumpedMessageId(highlightId);
         }
 
-        socket?.emit('group:join', { conversationId: cid });
+        socketRef.current?.emit('group:join', { conversationId: cid });
         if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-          socket?.emit('message:read', { conversationId: cid });
+          socketRef.current?.emit('message:read', { conversationId: cid });
         }
       }
     } catch (err) {
@@ -253,7 +329,7 @@ export function GroupChatPage() {
     } finally {
       setLoading(false);
     }
-  }, [communityId, highlightId, socket, userId, qc, hydrateCachedThread, applyServerPage]);
+  }, [communityId, highlightId, userId, qc, hydrateCachedThread, applyServerPage]);
 
   useEffect(() => {
     void loadGroupChat();

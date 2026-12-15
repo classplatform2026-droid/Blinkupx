@@ -268,14 +268,50 @@ export function usePaginatedConversationMessages({
         queryKeys.messages(userId, conversationId)
       );
 
+      // Apply in-memory React Query cache synchronously for instant zero-flicker render
+      if (memMsgs) {
+        setMessages(memMsgs.messages);
+        setHasMore(memMsgs.hasMore);
+        setNextCursor(memMsgs.nextCursor ?? null);
+        setHasNewerMessages(Boolean(memMsgs.hasNewer));
+
+        const pendingRecs = await getPendingOutgoingMessages(userId, conversationId);
+        const pendingUi = hydratePendingMessagesForUi(pendingRecs);
+        let finalMsgs = memMsgs.messages;
+        if (pendingUi.length > 0) {
+          finalMsgs = [...memMsgs.messages];
+          for (const p of pendingUi) {
+            finalMsgs = reconcileIncomingMessage(finalMsgs, p);
+          }
+          setMessages(finalMsgs);
+        }
+
+        const hydratedIds = new Set(finalMsgs.map((m) => m.id));
+        const withinStaleWindow =
+          memMsgs.fetchedAt > 0 &&
+          Date.now() - memMsgs.fetchedAt < CACHE_TIMES.messages.staleTime;
+        const matchesLatestServerMessage =
+          !expectedLastMessageId || hydratedIds.has(expectedLastMessageId);
+        const isOffline =
+          typeof navigator !== 'undefined' && navigator.onLine === false;
+
+        return {
+          hydrated: finalMsgs.length > 0,
+          skipNetworkFetch: Boolean(
+            (withinStaleWindow && matchesLatestServerMessage) || isOffline
+          ),
+          hydratedIds,
+        };
+      }
+
       const [idbMsgs, idbMeta, pendingRecs] = await Promise.all([
-        memMsgs ? Promise.resolve(null) : getCachedMessages(userId, conversationId, MESSAGE_PAGE_SIZE),
-        memMsgs ? Promise.resolve(null) : getCachedThreadMeta(userId, conversationId),
+        getCachedMessages(userId, conversationId, MESSAGE_PAGE_SIZE),
+        getCachedThreadMeta(userId, conversationId),
         getPendingOutgoingMessages(userId, conversationId),
       ]);
 
       const pendingUi = hydratePendingMessagesForUi(pendingRecs);
-      const baseMsgs = memMsgs?.messages || idbMsgs || [];
+      const baseMsgs = idbMsgs || [];
 
       if (baseMsgs.length === 0 && pendingUi.length === 0) {
         return {
@@ -291,17 +327,12 @@ export function usePaginatedConversationMessages({
       }
 
       setMessages(merged);
-      if (memMsgs) {
-        setHasMore(memMsgs.hasMore);
-        setNextCursor(memMsgs.nextCursor ?? null);
-        setHasNewerMessages(Boolean(memMsgs.hasNewer));
-      } else if (idbMeta) {
+      if (idbMeta) {
         const latestBaseId = baseMsgs[baseMsgs.length - 1]?.id || null;
         if (latestBaseId && idbMeta.latestMessageId === latestBaseId) {
           setHasMore(idbMeta.hasMore);
           setNextCursor(idbMeta.nextCursor ?? null);
         } else {
-          // Newer socket messages shifted the latest-20 window in IDB; anchor cursor to actual oldest visible message
           setHasMore(idbMeta.hasMore || baseMsgs.length >= MESSAGE_PAGE_SIZE);
           setNextCursor(null);
         }
@@ -309,7 +340,7 @@ export function usePaginatedConversationMessages({
 
       const hydratedIds = new Set(merged.map((m) => m.id));
       const now = Date.now();
-      const cacheFetchedAt = memMsgs?.fetchedAt ?? idbMeta?.fetchedAt ?? 0;
+      const cacheFetchedAt = idbMeta?.fetchedAt ?? 0;
       const withinStaleWindow =
         cacheFetchedAt > 0 && now - cacheFetchedAt < CACHE_TIMES.messages.staleTime;
       const matchesLatestServerMessage =

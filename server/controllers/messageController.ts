@@ -53,17 +53,12 @@ export async function listMessages(req: AuthenticatedRequest, res: Response) {
     }
   }
 
-  const conv = await Conversation.findOne({
-    _id: conversationId,
-    'participants.userId': new Types.ObjectId(userId),
-  }).select('_id');
-  if (!conv) {
-    throw new AppError('Conversation not found or access denied.', 404, 'CONVERSATION_NOT_FOUND');
-  }
+  const convObjectId = new Types.ObjectId(conversationId);
+  const viewerObjectId = new Types.ObjectId(userId);
 
   const query: Record<string, unknown> = {
-    conversationId: conv._id,
-    deletedFor: { $ne: new Types.ObjectId(userId) },
+    conversationId: convObjectId,
+    deletedFor: { $ne: viewerObjectId },
   };
   if (decodedCursor) {
     if (decodedCursor.id) {
@@ -79,15 +74,28 @@ export async function listMessages(req: AuthenticatedRequest, res: Response) {
     }
   }
 
-  const docs = await Message.find(query)
-    .sort({ createdAt: -1, _id: -1 })
-    .limit(limit + 1)
-    .populate('senderId', PUBLIC_USER_SELECT)
-    .populate({
-      path: 'replyTo',
-      select: 'content messageType senderType deletedAt senderId mentions',
-      populate: { path: 'senderId', select: 'fullName username' },
-    });
+  const [conv, docs] = await Promise.all([
+    Conversation.findOne({
+      _id: convObjectId,
+      'participants.userId': viewerObjectId,
+    })
+      .select('_id')
+      .lean(),
+    Message.find(query)
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(limit + 1)
+      .populate('senderId', PUBLIC_USER_SELECT)
+      .populate({
+        path: 'replyTo',
+        select: 'content messageType senderType deletedAt senderId mentions',
+        populate: { path: 'senderId', select: 'fullName username' },
+      })
+      .lean(),
+  ]);
+
+  if (!conv) {
+    throw new AppError('Conversation not found or access denied.', 404, 'CONVERSATION_NOT_FOUND');
+  }
 
   const hasMore = docs.length > limit;
   const pageDocs = hasMore ? docs.slice(0, limit) : docs;
@@ -398,26 +406,35 @@ export async function getMessagesAround(req: AuthenticatedRequest, res: Response
     throw new AppError('Invalid conversation or message identifier.', 400, 'INVALID_ID');
   }
 
-  const conv = await Conversation.findOne({
-    _id: conversationId,
-    'participants.userId': new Types.ObjectId(userId),
-  });
+  const convObjectId = new Types.ObjectId(conversationId);
+  const viewerObjectId = new Types.ObjectId(userId);
+
+  const [conv, target] = await Promise.all([
+    Conversation.findOne({
+      _id: convObjectId,
+      'participants.userId': viewerObjectId,
+    })
+      .select('_id')
+      .lean(),
+    Message.findOne({
+      _id: messageId,
+      conversationId: convObjectId,
+      deletedFor: { $ne: viewerObjectId },
+    })
+      .select('_id createdAt')
+      .lean(),
+  ]);
+
   if (!conv) {
     throw new AppError('Conversation not found or access denied.', 404, 'CONVERSATION_NOT_FOUND');
   }
-
-  const target = await Message.findOne({
-    _id: messageId,
-    conversationId: conv._id,
-    deletedFor: { $ne: new Types.ObjectId(userId) },
-  });
   if (!target) {
     throw new AppError('Target message not found.', 404, 'MESSAGE_NOT_FOUND');
   }
 
   const baseFilter = {
     conversationId: conv._id,
-    deletedFor: { $ne: new Types.ObjectId(userId) },
+    deletedFor: { $ne: viewerObjectId },
   };
 
   const [beforeDocs, afterDocs] = await Promise.all([
@@ -435,7 +452,8 @@ export async function getMessagesAround(req: AuthenticatedRequest, res: Response
         path: 'replyTo',
         select: 'content messageType senderType deletedAt senderId mentions',
         populate: { path: 'senderId', select: 'fullName username' },
-      }),
+      })
+      .lean(),
     Message.find({
       ...baseFilter,
       $or: [
@@ -450,7 +468,8 @@ export async function getMessagesAround(req: AuthenticatedRequest, res: Response
         path: 'replyTo',
         select: 'content messageType senderType deletedAt senderId mentions',
         populate: { path: 'senderId', select: 'fullName username' },
-      }),
+      })
+      .lean(),
   ]);
 
   const hasMore = beforeDocs.length > 20;
