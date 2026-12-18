@@ -6,6 +6,7 @@ import {
   deleteAdminUser,
   deleteVirtualCharacter,
   deleteVirtualCharacterMemory,
+  enterUserAccount,
   enterVirtualCharacterAccount,
   getAdminOverview,
   getVirtualCharacterInsights,
@@ -26,6 +27,7 @@ router.use(requireAuth, requireAdmin);
 
 router.get('/overview', asyncHandler(getAdminOverview));
 router.get('/users', asyncHandler(listAdminUsers));
+router.post('/users/:id/enter', asyncHandler(enterUserAccount));
 router.patch('/users/:id', asyncHandler(updateAdminUser));
 router.delete('/users/:id', asyncHandler(deleteAdminUser));
 router.get('/communities', asyncHandler(listAdminCommunities));

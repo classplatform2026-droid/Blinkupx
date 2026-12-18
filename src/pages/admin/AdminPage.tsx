@@ -44,9 +44,13 @@ export function AdminPage() {
   const [tab, setTab] = useState<'characters' | 'users' | 'communities'>('characters');
   const [stats, setStats] = useState<AdminOverviewStats | null>(null);
   const [users, setUsers] = useState<User[]>([]);
+  const [regularUsers, setRegularUsers] = useState<User[]>([]);
   const [communities, setCommunities] = useState<AdminCommunityItem[]>([]);
   const [characters, setCharacters] = useState<VirtualCharacter[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [userTypeFilter, setUserTypeFilter] = useState<
+    'all' | 'users' | 'admins' | 'characters'
+  >('all');
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -86,26 +90,31 @@ export function AdminPage() {
   const [clearingPeerId, setClearingPeerId] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
-    const [overview, commList, charList] = await Promise.all([
+    const [overview, commList, charList, nonCharUsers] = await Promise.all([
       adminApi.getOverview(),
       adminApi.listCommunities(),
       adminApi.listVirtualCharacters(),
+      adminApi.listUsers('', 'users'),
     ]);
     setStats(overview.stats);
     setCommunities(commList);
     setCharacters(charList);
+    setRegularUsers(nonCharUsers);
   }, []);
 
-  const loadUsers = useCallback(async (q: string) => {
-    const list = await adminApi.listUsers(q);
-    setUsers(list);
-  }, []);
+  const loadUsers = useCallback(
+    async (q: string, type: 'all' | 'users' | 'admins' | 'characters') => {
+      const list = await adminApi.listUsers(q, type);
+      setUsers(list);
+    },
+    []
+  );
 
   useEffect(() => {
     if (currentUser?.role !== 'admin') return;
     let active = true;
     setLoading(true);
-    Promise.all([loadAll(), loadUsers('')])
+    loadAll()
       .catch((err) => {
         if (active) showToast(extractApiError(err).message, 'error');
       })
@@ -115,17 +124,17 @@ export function AdminPage() {
     return () => {
       active = false;
     };
-  }, [currentUser?.role, loadAll, loadUsers, showToast]);
+  }, [currentUser?.role, loadAll, showToast]);
 
   useEffect(() => {
     if (currentUser?.role !== 'admin') return;
     const timer = setTimeout(() => {
-      loadUsers(searchQuery.trim()).catch((err) => {
+      loadUsers(searchQuery.trim(), userTypeFilter).catch((err) => {
         showToast(extractApiError(err).message, 'error');
       });
-    }, 250);
+    }, 200);
     return () => clearTimeout(timer);
-  }, [currentUser?.role, loadUsers, searchQuery, showToast]);
+  }, [currentUser?.role, loadUsers, searchQuery, showToast, userTypeFilter]);
 
   if (!currentUser || currentUser.role !== 'admin') {
     return <Navigate to="/chats" replace />;
@@ -201,7 +210,7 @@ export function AdminPage() {
         showToast(`Created ${res.data.fullName} (@${res.data.username}).`, 'success');
       }
       setCharModalOpen(false);
-      await Promise.all([loadAll(), loadUsers(searchQuery.trim())]);
+      await Promise.all([loadAll(), loadUsers(searchQuery.trim(), userTypeFilter)]);
     } catch (err) {
       showToast(extractApiError(err).message, 'error');
     } finally {
@@ -218,6 +227,23 @@ export function AdminPage() {
       }
       setAuthenticatedUser(res.data.user);
       showToast(`Entered ${vc.fullName}'s account`, 'info');
+      navigate('/chats', { replace: true });
+    } catch (err) {
+      showToast(extractApiError(err).message, 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleEnterUserAccount = async (target: User) => {
+    setBusyId(target.id);
+    try {
+      const res = await adminApi.enterUserAccount(target.id);
+      if (res.data?.token) {
+        setStoredAuthToken(res.data.token);
+      }
+      setAuthenticatedUser(res.data.user);
+      showToast(`Entered ${target.fullName}'s account`, 'info');
       navigate('/chats', { replace: true });
     } catch (err) {
       showToast(extractApiError(err).message, 'error');
@@ -254,7 +280,7 @@ export function AdminPage() {
       await adminApi.deleteVirtualCharacter(target.id);
       setCharacters((prev) => prev.filter((c) => c.id !== target.id));
       setConfirmDeleteCharacter(null);
-      await Promise.all([loadAll(), loadUsers(searchQuery.trim())]);
+      await Promise.all([loadAll(), loadUsers(searchQuery.trim(), userTypeFilter)]);
       showToast(`Deleted ${target.fullName}.`, 'success');
     } catch (err) {
       showToast(extractApiError(err).message, 'error');
@@ -266,7 +292,7 @@ export function AdminPage() {
   const openConnectModal = (vc: VirtualCharacter) => {
     setConnectChar(vc);
     setConnectMode('user');
-    const candidateUsers = users.filter((u) => u.id !== vc.id && !u.isVirtualCharacter);
+    const candidateUsers = regularUsers.filter((u) => u.id !== vc.id);
     setTargetUserId(candidateUsers[0]?.id || '');
     setCustomStarter('');
     setTargetCommunityId(communities[0]?.id || '');
@@ -433,9 +459,7 @@ export function AdminPage() {
     }
   };
 
-  const connectableUsers = users.filter(
-    (u) => !u.isVirtualCharacter && u.id !== connectChar?.id
-  );
+  const connectableUsers = regularUsers.filter((u) => u.id !== connectChar?.id);
 
   return (
     <div className="flex-1 flex flex-col h-full bg-[#181818] overflow-hidden">
@@ -706,15 +730,40 @@ export function AdminPage() {
 
           {tab === 'users' && (
             <section className="space-y-4">
-              <div className="relative">
-                <Search className="w-4 h-4 text-[#999999] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search by name, username, phone, or email..."
-                  className="w-full h-11 rounded-xl bg-[#202020] border border-[#303030] pl-10 pr-4 text-sm text-[#FFFFFF] placeholder:text-[#999999]/60 focus:border-[#FFFFFF]/50 focus:outline-none"
-                />
+              <div className="flex flex-col sm:flex-row gap-3">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-[#999999] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search by name, username, phone, or email..."
+                    className="w-full h-11 rounded-xl bg-[#202020] border border-[#303030] pl-10 pr-4 text-sm text-[#FFFFFF] placeholder:text-[#999999]/60 focus:border-[#FFFFFF]/50 focus:outline-none"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5 bg-[#202020] border border-[#303030] rounded-xl p-1 shrink-0 overflow-x-auto">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'users', label: 'Users' },
+                      { id: 'admins', label: 'Admins' },
+                      { id: 'characters', label: 'Characters' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setUserTypeFilter(opt.id)}
+                      className={`h-9 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        userTypeFilter === opt.id
+                          ? 'bg-[#FFFFFF] text-[#181818]'
+                          : 'text-[#999999] hover:text-[#FFFFFF]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="rounded-2xl bg-[#202020] border border-[#303030] divide-y divide-[#303030] overflow-hidden">
@@ -773,6 +822,18 @@ export function AdminPage() {
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                          {!isSelf && (
+                            <button
+                              type="button"
+                              disabled={busyId === item.id}
+                              onClick={() => void handleEnterUserAccount(item)}
+                              className="h-8 px-3 rounded-lg bg-[#FFFFFF] text-[#181818] text-xs font-semibold hover:bg-[#E8E8E8] flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              <LogIn className="w-3.5 h-3.5" />
+                              <span>Enter Account</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             disabled={isSelf || busyId === item.id}

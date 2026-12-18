@@ -789,11 +789,22 @@ export const adminApi = {
     }>('/admin/overview');
     return res.data.data;
   },
-  listUsers: async (q = '') => {
+  listUsers: async (q = '', type: 'all' | 'users' | 'admins' | 'characters' = 'all') => {
+    const params: Record<string, string> = {};
+    if (q) params.q = q;
+    if (type !== 'all') params.type = type;
     const res = await api.get<{ success: boolean; data: User[] }>('/admin/users', {
-      params: q ? { q } : undefined,
+      params: Object.keys(params).length > 0 ? params : undefined,
     });
     return res.data.data;
+  },
+  enterUserAccount: async (id: string) => {
+    const res = await api.post<{
+      success: boolean;
+      message: string;
+      data: { user: User; token: string };
+    }>(`/admin/users/${encodeURIComponent(id)}/enter`);
+    return res.data;
   },
   updateUser: async (
     id: string,

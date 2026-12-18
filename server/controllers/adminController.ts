@@ -177,7 +177,17 @@ export async function getAdminOverview(_req: AuthenticatedRequest, res: Response
 
 export async function listAdminUsers(req: AuthenticatedRequest, res: Response) {
   const q = String(req.query.q || '').trim();
+  const typeFilter = String(req.query.type || 'all').trim().toLowerCase();
   const filter: Record<string, unknown> = {};
+
+  if (typeFilter === 'users') {
+    filter.isVirtualCharacter = { $ne: true };
+    filter.role = { $ne: 'admin' };
+  } else if (typeFilter === 'admins') {
+    filter.role = 'admin';
+  } else if (typeFilter === 'characters') {
+    filter.isVirtualCharacter = true;
+  }
 
   if (q) {
     const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -191,12 +201,14 @@ export async function listAdminUsers(req: AuthenticatedRequest, res: Response) {
   }
 
   const users = await User.find(filter)
+    .select('-passwordHash -virtualConfig.apiKey')
     .sort({ role: 1, createdAt: -1 })
-    .limit(100);
+    .limit(200)
+    .lean();
 
   res.json({
     success: true,
-    data: users.map((u) => serializeUser(u)),
+    data: users.map((u) => serializeUser(u as unknown as IUser)),
   });
 }
 
@@ -251,6 +263,46 @@ export async function deleteAdminUser(req: AuthenticatedRequest, res: Response) 
   res.json({
     success: true,
     message: `Deleted user ${target.fullName}.`,
+  });
+}
+
+export async function enterUserAccount(
+  req: AuthenticatedRequest,
+  res: Response
+) {
+  const targetId = req.params.id;
+  if (!Types.ObjectId.isValid(targetId)) {
+    throw new AppError('Invalid user identifier.', 400, 'INVALID_USER_ID');
+  }
+  if (targetId === req.userId) {
+    throw new AppError('You are already signed into this account.', 400, 'ALREADY_IN_ACCOUNT');
+  }
+
+  const targetUser = await User.findById(targetId).select(
+    '-passwordHash -virtualConfig.apiKey'
+  );
+  if (!targetUser) {
+    throw new AppError('User not found.', 404, 'USER_NOT_FOUND');
+  }
+  if (!targetUser.isVerified) {
+    throw new AppError(
+      'This account is unverified. Verify it first before entering.',
+      400,
+      'ACCOUNT_NOT_VERIFIED'
+    );
+  }
+
+  const adminId = req.impersonatedBy || req.userId!;
+  const token = signAuthToken(targetUser, { impersonatedBy: adminId });
+  setAuthCookie(req, res, token);
+
+  res.json({
+    success: true,
+    message: `Entered ${targetUser.fullName}'s account.`,
+    data: {
+      user: serializeUser(targetUser, { impersonatedBy: adminId }),
+      token,
+    },
   });
 }
 

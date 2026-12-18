@@ -139,7 +139,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
             <div className="flex items-center gap-2 min-w-0 text-xs">
               <ShieldCheck className="w-4 h-4 text-[#22C55E] shrink-0" />
               <span className="text-[#999999] truncate">
-                Viewing character account:{' '}
+                Viewing {user.isVirtualCharacter ? 'character' : 'user'} account:{' '}
                 <strong className="text-[#FFFFFF]">
                   {user.fullName} (@{user.username})
                 </strong>
