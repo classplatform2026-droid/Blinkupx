@@ -101,6 +101,38 @@ const inFlightLifeCreation = new Map<string, Promise<IVirtualCharacterLifeState 
 
 export type TimeOfDayBlock = 'morning' | 'afternoon' | 'evening' | 'late_night' | 'sleep_hours';
 
+const DAY_NAMES = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+];
+const MONTH_NAMES = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+export function formatUtcOffsetLabel(offsetMinutes: number): string {
+  const sign = offsetMinutes >= 0 ? '+' : '-';
+  const abs = Math.abs(Math.trunc(offsetMinutes));
+  const hours = Math.floor(abs / 60);
+  const mins = abs % 60;
+  return mins === 0 ? `UTC${sign}${hours}` : `UTC${sign}${hours}:${String(mins).padStart(2, '0')}`;
+}
+
 export function getCharacterLocalDateInfo(
   timezoneOffsetMinutes?: number,
   now: Date = new Date()
@@ -110,6 +142,14 @@ export function getCharacterLocalDateInfo(
   localMinute: number;
   fractionalHour: number;
   block: TimeOfDayBlock;
+  dayOfWeek: string;
+  dayIndex: number;
+  isFriday: boolean;
+  isWeekend: boolean;
+  formattedTime: string;
+  formattedDate: string;
+  utcOffsetLabel: string;
+  localDayStartUtc: Date;
 } {
   const offsetMin = Number.isFinite(timezoneOffsetMinutes)
     ? Number(timezoneOffsetMinutes)
@@ -117,11 +157,28 @@ export function getCharacterLocalDateInfo(
   const localMs = now.getTime() + offsetMin * 60_000;
   const localDate = new Date(localMs);
   const year = localDate.getUTCFullYear();
-  const month = String(localDate.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(localDate.getUTCDate()).padStart(2, '0');
+  const monthIdx = localDate.getUTCMonth();
+  const month = String(monthIdx + 1).padStart(2, '0');
+  const dateNum = localDate.getUTCDate();
+  const day = String(dateNum).padStart(2, '0');
+  const dayIndex = localDate.getUTCDay();
+  const dayOfWeek = DAY_NAMES[dayIndex] || 'Day';
   const localHour = localDate.getUTCHours();
   const localMinute = localDate.getUTCMinutes();
   const fractionalHour = localHour + localMinute / 60;
+
+  const ampm = localHour >= 12 ? 'PM' : 'AM';
+  const hour12 = localHour % 12 === 0 ? 12 : localHour % 12;
+  const formattedTime = `${hour12}:${String(localMinute).padStart(2, '0')} ${ampm}`;
+  const formattedDate = `${MONTH_NAMES[monthIdx] || month} ${dateNum}, ${year}`;
+  const utcOffsetLabel = formatUtcOffsetLabel(offsetMin);
+  const isFriday = dayIndex === 5;
+  // Friday-Saturday weekend for Bangladesh (UTC+6); Saturday-Sunday elsewhere
+  const isWeekend =
+    offsetMin === 360 ? dayIndex === 5 || dayIndex === 6 : dayIndex === 0 || dayIndex === 6;
+
+  const localMidnightMs = Date.UTC(year, monthIdx, dateNum, 0, 0, 0, 0);
+  const localDayStartUtc = new Date(localMidnightMs - offsetMin * 60_000);
 
   let block: TimeOfDayBlock;
   if (localHour >= 6 && localHour < 12) {
@@ -142,7 +199,78 @@ export function getCharacterLocalDateInfo(
     localMinute,
     fractionalHour,
     block,
+    dayOfWeek,
+    dayIndex,
+    isFriday,
+    isWeekend,
+    formattedTime,
+    formattedDate,
+    utcOffsetLabel,
+    localDayStartUtc,
   };
+}
+
+function parseHHMMToMinutes(value?: string): number | null {
+  if (!value) return null;
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value.trim());
+  if (!match) return null;
+  return Number(match[1]) * 60 + Number(match[2]);
+}
+
+export function isWithinQuietHours(
+  config?: {
+    quietHoursEnabled?: boolean;
+    quietHoursStart?: string;
+    quietHoursEnd?: string;
+    timezoneOffsetMinutes?: number;
+  } | null,
+  now: Date = new Date()
+): boolean {
+  if (!config?.quietHoursEnabled) return false;
+  const startMin = parseHHMMToMinutes(config.quietHoursStart) ?? 60; // 01:00
+  const endMin = parseHHMMToMinutes(config.quietHoursEnd) ?? 450; // 07:30
+  if (startMin === endMin) return false;
+
+  const { localHour, localMinute } = getCharacterLocalDateInfo(
+    config.timezoneOffsetMinutes,
+    now
+  );
+  const currentMin = localHour * 60 + localMinute;
+
+  if (startMin < endMin) {
+    return currentMin >= startMin && currentMin < endMin;
+  }
+  // Overnight wrap-around (e.g. 23:30 -> 07:00)
+  return currentMin >= startMin || currentMin < endMin;
+}
+
+export function formatElapsedGap(
+  previousDate: Date | string | null | undefined,
+  now: Date = new Date()
+): string {
+  if (!previousDate) return 'No prior message yet (brand new conversation)';
+  const prev = previousDate instanceof Date ? previousDate : new Date(previousDate);
+  if (Number.isNaN(prev.getTime())) return 'Unknown';
+
+  const diffMs = Math.max(0, now.getTime() - prev.getTime());
+  const totalSec = Math.floor(diffMs / 1000);
+  if (totalSec < 60) return 'just now (ongoing live chat, under 1 min ago)';
+  const totalMin = Math.floor(totalSec / 60);
+  if (totalMin < 60) {
+    return `${totalMin} minute${totalMin === 1 ? '' : 's'} ago`;
+  }
+  const totalHours = Math.floor(totalMin / 60);
+  const remMins = totalMin % 60;
+  if (totalHours < 24) {
+    return remMins > 0
+      ? `${totalHours} hour${totalHours === 1 ? '' : 's'} ${remMins} min ago`
+      : `${totalHours} hour${totalHours === 1 ? '' : 's'} ago`;
+  }
+  const totalDays = Math.floor(totalHours / 24);
+  if (totalDays === 1) {
+    return `yesterday (about ${totalHours} hours ago)`;
+  }
+  return `${totalDays} days ago`;
 }
 
 export function inferActivityTypeFromText(text: string): LivingActivityType {
@@ -559,9 +687,21 @@ export function resolveUnifiedLivingActivity(params: {
     'chilling and checking phone casually';
   let availability: LivingAvailability = matched?.availability || 'available';
 
-  // If realisticSchedule is OFF, never lock the character in sleeping/very_busy offline states,
-  // and if they're chatting during late sleep hours, keep them coherently awake & relaxing.
-  if (!realisticSchedule) {
+  // Custom quiet hours override normal availability when enabled
+  const inQuietHours = isWithinQuietHours(params.character?.virtualConfig, now);
+  if (inQuietHours) {
+    if (params.hasRecentLiveExchange || params.isCurrentlyOnline) {
+      activityType = 'relaxing';
+      activityLabel = 'briefly checking phone during quiet hours';
+      availability = 'available';
+    } else {
+      activityType = 'sleeping';
+      activityLabel = 'resting during quiet hours';
+      availability = 'sleeping';
+    }
+  } else if (!realisticSchedule) {
+    // If realisticSchedule is OFF, never lock the character in sleeping/very_busy offline states,
+    // and if they're chatting during late sleep hours, keep them coherently awake & relaxing.
     if (activityType === 'sleeping') {
       activityType = 'relaxing';
       activityLabel = 'still awake late on phone';
@@ -807,8 +947,13 @@ export function formatLifeStateForPrompt(
     relaxing: 'You are free and chilling—chat comfortably at your natural pace.',
   };
 
+  const clockInfo = getCharacterLocalDateInfo(
+    character?.virtualConfig?.timezoneOffsetMinutes
+  );
+
   const lines = [
     `LIVING ACTIVITY & DAILY MOOD (SINGLE-STATE TRUTH — ZERO CONTRADICTIONS ALLOWED):`,
+    `- Local clock: ${clockInfo.dayOfWeek}, ${clockInfo.formattedDate} — ${clockInfo.formattedTime} (${clockInfo.utcOffsetLabel})`,
     lifeState
       ? `- Today's overall mood: ${lifeState.mood}${lifeState.moodReason ? ` (${lifeState.moodReason})` : ''}`
       : '',

@@ -12,19 +12,33 @@ import { Community } from '../models/Community.ts';
 import { Conversation } from '../models/Conversation.ts';
 import { Message } from '../models/Message.ts';
 import { User, type IUser } from '../models/User.ts';
-import { createAndDispatchMessage } from '../services/messageService.ts';
+import { VirtualPendingReply } from '../models/VirtualPendingReply.ts';
+import {
+  createAndDispatchMessage,
+  hydrateAndSerializeMessages,
+  MESSAGE_LIST_SELECT,
+} from '../services/messageService.ts';
 import { sanitizeGeminiApiKey } from '../services/ai/geminiProvider.ts';
 import {
+  getCharacterLocalDateInfo,
   getOrAdvanceCharacterLifeState,
+  isWithinQuietHours,
   regenerateCharacterLifeState,
 } from '../services/virtualCharacterLifeService.ts';
 import {
   clearCharacterPeerMemory,
   listCharacterMemoriesForAdmin,
 } from '../services/virtualCharacterMemoryService.ts';
-import { initiateVirtualCharacterConnection } from '../services/virtualCharacterService.ts';
+import {
+  getCharacterMessagesSentToday,
+  initiateVirtualCharacterConnection,
+} from '../services/virtualCharacterService.ts';
 import { getIO } from '../sockets/index.ts';
 import { AppError } from '../utils/errors.ts';
+import {
+  decodeMessageCursor,
+  encodeMessageCursor,
+} from '../utils/messageCursor.ts';
 import { serializeUser } from '../utils/serializers.ts';
 
 const adminUpdateUserSchema = z
@@ -36,6 +50,8 @@ const adminUpdateUserSchema = z
     (data) => data.role !== undefined || data.isVerified !== undefined,
     { message: 'Provide role or verification status to update.' }
   );
+
+const hhmmRegex = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 const createVirtualCharacterSchema = z.object({
   fullName: z.string().trim().min(2, 'Name must be at least 2 characters').max(60),
@@ -57,6 +73,14 @@ const createVirtualCharacterSchema = z.object({
   autoEngage: z.boolean().optional().default(true),
   realisticSchedule: z.boolean().optional().default(false),
   timezoneOffsetMinutes: z.number().int().min(-720).max(840).optional().default(360),
+  preferredLanguage: z.enum(['auto', 'banglish', 'bangla', 'english']).optional().default('auto'),
+  replyPace: z.enum(['instant', 'natural', 'slow']).optional().default('natural'),
+  allowProactiveInitiative: z.boolean().optional().default(true),
+  quietHoursEnabled: z.boolean().optional().default(false),
+  quietHoursStart: z.string().trim().regex(hhmmRegex, 'Use HH:MM format').optional().default('01:00'),
+  quietHoursEnd: z.string().trim().regex(hhmmRegex, 'Use HH:MM format').optional().default('07:30'),
+  dailyMessageLimit: z.number().int().min(0).max(500).optional().default(0),
+  customRules: z.string().trim().max(600).optional().default(''),
 });
 
 const updateVirtualCharacterSchema = z.object({
@@ -76,6 +100,18 @@ const updateVirtualCharacterSchema = z.object({
   autoEngage: z.boolean().optional(),
   realisticSchedule: z.boolean().optional(),
   timezoneOffsetMinutes: z.number().int().min(-720).max(840).optional(),
+  preferredLanguage: z.enum(['auto', 'banglish', 'bangla', 'english']).optional(),
+  replyPace: z.enum(['instant', 'natural', 'slow']).optional(),
+  allowProactiveInitiative: z.boolean().optional(),
+  quietHoursEnabled: z.boolean().optional(),
+  quietHoursStart: z.string().trim().regex(hhmmRegex, 'Use HH:MM format').optional(),
+  quietHoursEnd: z.string().trim().regex(hhmmRegex, 'Use HH:MM format').optional(),
+  dailyMessageLimit: z.number().int().min(0).max(500).optional(),
+  customRules: z.string().trim().max(600).optional(),
+});
+
+const blockCharacterUserSchema = z.object({
+  userId: z.string().trim().min(1),
 });
 
 const connectUserSchema = z.object({
@@ -94,8 +130,17 @@ function maskApiKey(rawKey?: string): string {
   return `••••${k.slice(-4)}`;
 }
 
-function serializeVirtualCharacter(user: IUser, conversationCount = 0) {
-  const apiKey = (user.virtualConfig?.apiKey || '').trim();
+function serializeVirtualCharacter(
+  user: IUser,
+  conversationCount = 0,
+  messagesSentToday = 0
+) {
+  const cfg = user.virtualConfig;
+  const apiKey = (cfg?.apiKey || '').trim();
+  const tz = cfg?.timezoneOffsetMinutes ?? 360;
+  const clock = getCharacterLocalDateInfo(tz);
+  const blockedUserIds = (cfg?.blockedUserIds || []).map((id) => id.toString());
+
   return {
     id: user._id.toString(),
     fullName: user.fullName,
@@ -103,11 +148,26 @@ function serializeVirtualCharacter(user: IUser, conversationCount = 0) {
     bio: user.bio || '',
     avatar: user.avatar || '',
     onlineStatus: Boolean(user.onlineStatus),
-    personality: user.virtualConfig?.personality || '',
-    isActive: user.virtualConfig?.isActive ?? true,
-    autoEngage: user.virtualConfig?.autoEngage ?? true,
-    realisticSchedule: user.virtualConfig?.realisticSchedule ?? false,
-    timezoneOffsetMinutes: user.virtualConfig?.timezoneOffsetMinutes ?? 360,
+    personality: cfg?.personality || '',
+    isActive: cfg?.isActive ?? true,
+    autoEngage: cfg?.autoEngage ?? true,
+    realisticSchedule: cfg?.realisticSchedule ?? false,
+    timezoneOffsetMinutes: tz,
+    preferredLanguage: cfg?.preferredLanguage ?? 'auto',
+    replyPace: cfg?.replyPace ?? 'natural',
+    allowProactiveInitiative: cfg?.allowProactiveInitiative ?? true,
+    quietHoursEnabled: cfg?.quietHoursEnabled ?? false,
+    quietHoursStart: cfg?.quietHoursStart || '01:00',
+    quietHoursEnd: cfg?.quietHoursEnd || '07:30',
+    dailyMessageLimit: cfg?.dailyMessageLimit ?? 0,
+    customRules: cfg?.customRules || '',
+    blockedUserIds,
+    localTimeDisplay: clock.formattedTime,
+    localDateDisplay: clock.formattedDate,
+    localDayOfWeek: clock.dayOfWeek,
+    utcOffsetLabel: clock.utcOffsetLabel,
+    isQuietHoursNow: isWithinQuietHours(cfg),
+    messagesSentToday,
     hasApiKey: Boolean(apiKey),
     apiKeyMasked: maskApiKey(apiKey),
     conversationCount,
@@ -145,6 +205,7 @@ export async function getAdminOverview(_req: AuthenticatedRequest, res: Response
     adminCount,
     virtualCharacterCount,
     totalCommunities,
+    totalGroups,
     totalConversations,
     totalMessages,
   ] = await Promise.all([
@@ -154,6 +215,7 @@ export async function getAdminOverview(_req: AuthenticatedRequest, res: Response
     User.countDocuments({ role: 'admin' }),
     User.countDocuments({ isVirtualCharacter: true }),
     Community.countDocuments({}),
+    Conversation.countDocuments({ type: 'group' }),
     Conversation.countDocuments({}),
     Message.countDocuments({ deletedAt: null }),
   ]);
@@ -168,6 +230,7 @@ export async function getAdminOverview(_req: AuthenticatedRequest, res: Response
         adminCount,
         virtualCharacterCount,
         totalCommunities,
+        totalGroups,
         totalConversations,
         totalMessages,
       },
@@ -306,11 +369,53 @@ export async function enterUserAccount(
   });
 }
 
-export async function listAdminCommunities(_req: AuthenticatedRequest, res: Response) {
-  const communities = await Community.find({})
-    .populate('ownerId', 'fullName username')
+function buildSafeSearchRegex(raw: string): RegExp | null {
+  const q = raw.trim();
+  if (!q) return null;
+  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(escaped, 'i');
+}
+
+async function getMessageCountsByConversation(
+  conversationIds: Types.ObjectId[]
+): Promise<Map<string, number>> {
+  const map = new Map<string, number>();
+  if (conversationIds.length === 0) return map;
+  const rows = await Message.aggregate<{ _id: Types.ObjectId; count: number }>([
+    { $match: { conversationId: { $in: conversationIds }, deletedAt: null } },
+    { $group: { _id: '$conversationId', count: { $sum: 1 } } },
+  ]);
+  for (const row of rows) {
+    map.set(row._id.toString(), row.count);
+  }
+  return map;
+}
+
+export async function listAdminCommunities(req: AuthenticatedRequest, res: Response) {
+  const regex = buildSafeSearchRegex(String(req.query.q || ''));
+  const filter: Record<string, unknown> = regex
+    ? { $or: [{ name: regex }, { description: regex }] }
+    : {};
+
+  const communities = await Community.find(filter)
+    .populate('ownerId', 'fullName username avatar')
     .sort({ createdAt: -1 })
-    .limit(100);
+    .limit(150)
+    .lean();
+
+  const convIds = communities
+    .map((c) => c.conversationId)
+    .filter((id): id is Types.ObjectId => Boolean(id));
+
+  const [convs, msgCountMap] = await Promise.all([
+    convIds.length > 0
+      ? Conversation.find({ _id: { $in: convIds } })
+          .select('lastMessage updatedAt')
+          .lean()
+      : Promise.resolve([]),
+    getMessageCountsByConversation(convIds),
+  ]);
+  const convMap = new Map(convs.map((cv) => [cv._id.toString(), cv]));
 
   res.json({
     success: true,
@@ -319,14 +424,28 @@ export async function listAdminCommunities(_req: AuthenticatedRequest, res: Resp
         _id?: { toString(): string };
         fullName?: string;
         username?: string;
+        avatar?: string;
       } | null;
+      const convIdStr = c.conversationId?.toString() || '';
+      const convDoc = convMap.get(convIdStr);
       return {
         id: c._id.toString(),
+        type: 'community' as const,
+        conversationId: convIdStr,
         name: c.name,
-        description: c.description,
+        description: c.description || '',
+        image: c.image || '',
         privacy: c.privacy,
         memberCount: c.members.length,
         pendingCount: c.pendingRequests.length,
+        messageCount: msgCountMap.get(convIdStr) || 0,
+        lastMessage: convDoc?.lastMessage?.createdAt
+          ? {
+              content: convDoc.lastMessage.content || '',
+              messageType: convDoc.lastMessage.messageType || 'text',
+              createdAt: convDoc.lastMessage.createdAt,
+            }
+          : null,
         owner: owner
           ? {
               id: owner._id?.toString() || '',
@@ -337,6 +456,356 @@ export async function listAdminCommunities(_req: AuthenticatedRequest, res: Resp
         createdAt: c.createdAt,
       };
     }),
+  });
+}
+
+export async function listAdminGroups(req: AuthenticatedRequest, res: Response) {
+  const regex = buildSafeSearchRegex(String(req.query.q || ''));
+  const filter: Record<string, unknown> = { type: 'group' };
+  if (regex) {
+    filter.name = regex;
+  }
+
+  const groups = await Conversation.find(filter)
+    .populate('createdBy', 'fullName username avatar')
+    .sort({ updatedAt: -1 })
+    .limit(150)
+    .lean();
+
+  const groupIds = groups.map((g) => g._id as Types.ObjectId);
+  const msgCountMap = await getMessageCountsByConversation(groupIds);
+
+  res.json({
+    success: true,
+    data: groups.map((g) => {
+      const creator = g.createdBy as unknown as {
+        _id?: { toString(): string };
+        fullName?: string;
+        username?: string;
+      } | null;
+      const gid = g._id.toString();
+      return {
+        id: gid,
+        type: 'group' as const,
+        conversationId: gid,
+        name: g.name || 'Unnamed Group',
+        description: '',
+        image: g.avatar || '',
+        privacy: 'private' as const,
+        memberCount: g.participants.length,
+        pendingCount: 0,
+        messageCount: msgCountMap.get(gid) || 0,
+        lastMessage: g.lastMessage?.createdAt
+          ? {
+              content: g.lastMessage.content || '',
+              messageType: g.lastMessage.messageType || 'text',
+              createdAt: g.lastMessage.createdAt,
+            }
+          : null,
+        owner: creator
+          ? {
+              id: creator._id?.toString() || '',
+              fullName: creator.fullName || 'Unknown',
+              username: creator.username || '',
+            }
+          : null,
+        createdAt: g.createdAt,
+      };
+    }),
+  });
+}
+
+export async function getAdminCommunityDetail(
+  req: AuthenticatedRequest,
+  res: Response
+) {
+  const communityId = req.params.id;
+  if (!Types.ObjectId.isValid(communityId)) {
+    throw new AppError('Invalid community identifier.', 400, 'INVALID_COMMUNITY_ID');
+  }
+
+  const community = await Community.findById(communityId)
+    .populate(
+      'members.userId',
+      'fullName username avatar onlineStatus isVerified isVirtualCharacter role'
+    )
+    .populate(
+      'pendingRequests',
+      'fullName username avatar onlineStatus isVerified isVirtualCharacter role'
+    )
+    .lean();
+
+  if (!community) {
+    throw new AppError('Community not found.', 404, 'COMMUNITY_NOT_FOUND');
+  }
+
+  const messageCount = await Message.countDocuments({
+    conversationId: community.conversationId,
+    deletedAt: null,
+  });
+
+  const members = community.members
+    .filter((m) => m.userId)
+    .map((m) => {
+      const u = m.userId as unknown as {
+        _id: Types.ObjectId;
+        fullName: string;
+        username: string;
+        avatar?: string;
+        onlineStatus?: boolean;
+        isVerified?: boolean;
+        isVirtualCharacter?: boolean;
+        role?: string;
+      };
+      return {
+        role: m.role,
+        joinedAt: m.joinedAt,
+        user: {
+          id: u._id.toString(),
+          fullName: u.fullName,
+          username: u.username,
+          avatar: u.avatar || '',
+          onlineStatus: Boolean(u.onlineStatus),
+          isVerified: Boolean(u.isVerified),
+          isVirtualCharacter: Boolean(u.isVirtualCharacter),
+          accountRole: u.role || 'user',
+        },
+      };
+    });
+
+  const pendingRequests = (community.pendingRequests || [])
+    .filter(Boolean)
+    .map((raw) => {
+      const u = raw as unknown as {
+        _id: Types.ObjectId;
+        fullName: string;
+        username: string;
+        avatar?: string;
+        onlineStatus?: boolean;
+        isVerified?: boolean;
+        isVirtualCharacter?: boolean;
+      };
+      return {
+        id: u._id.toString(),
+        fullName: u.fullName,
+        username: u.username,
+        avatar: u.avatar || '',
+        onlineStatus: Boolean(u.onlineStatus),
+        isVerified: Boolean(u.isVerified),
+        isVirtualCharacter: Boolean(u.isVirtualCharacter),
+      };
+    });
+
+  res.json({
+    success: true,
+    data: {
+      id: community._id.toString(),
+      type: 'community' as const,
+      conversationId: community.conversationId.toString(),
+      name: community.name,
+      description: community.description || '',
+      image: community.image || '',
+      privacy: community.privacy,
+      memberCount: members.length,
+      messageCount,
+      pendingCount: pendingRequests.length,
+      settings: community.settings || null,
+      members,
+      pendingRequests,
+      createdAt: community.createdAt,
+    },
+  });
+}
+
+export async function getAdminGroupDetail(
+  req: AuthenticatedRequest,
+  res: Response
+) {
+  const groupId = req.params.id;
+  if (!Types.ObjectId.isValid(groupId)) {
+    throw new AppError('Invalid group identifier.', 400, 'INVALID_GROUP_ID');
+  }
+
+  const group = await Conversation.findOne({ _id: groupId, type: 'group' })
+    .populate(
+      'participants.userId',
+      'fullName username avatar onlineStatus isVerified isVirtualCharacter role'
+    )
+    .lean();
+
+  if (!group) {
+    throw new AppError('Group not found.', 404, 'GROUP_NOT_FOUND');
+  }
+
+  const messageCount = await Message.countDocuments({
+    conversationId: group._id,
+    deletedAt: null,
+  });
+
+  const members = group.participants
+    .filter((p) => p.userId)
+    .map((p) => {
+      const u = p.userId as unknown as {
+        _id: Types.ObjectId;
+        fullName: string;
+        username: string;
+        avatar?: string;
+        onlineStatus?: boolean;
+        isVerified?: boolean;
+        isVirtualCharacter?: boolean;
+        role?: string;
+      };
+      return {
+        role: p.role,
+        joinedAt: p.joinedAt,
+        user: {
+          id: u._id.toString(),
+          fullName: u.fullName,
+          username: u.username,
+          avatar: u.avatar || '',
+          onlineStatus: Boolean(u.onlineStatus),
+          isVerified: Boolean(u.isVerified),
+          isVirtualCharacter: Boolean(u.isVirtualCharacter),
+          accountRole: u.role || 'user',
+        },
+      };
+    });
+
+  res.json({
+    success: true,
+    data: {
+      id: group._id.toString(),
+      type: 'group' as const,
+      conversationId: group._id.toString(),
+      name: group.name || 'Unnamed Group',
+      description: '',
+      image: group.avatar || '',
+      privacy: 'private' as const,
+      memberCount: members.length,
+      messageCount,
+      pendingCount: 0,
+      settings: null,
+      members,
+      pendingRequests: [],
+      createdAt: group.createdAt,
+    },
+  });
+}
+
+export async function listAdminConversationMessages(
+  req: AuthenticatedRequest,
+  res: Response
+) {
+  const { id } = req.params;
+  if (!Types.ObjectId.isValid(id)) {
+    throw new AppError('Invalid conversation identifier.', 400, 'INVALID_CONVERSATION_ID');
+  }
+
+  const rawLimit = Number(req.query.limit ?? 30);
+  const limit = Number.isFinite(rawLimit)
+    ? Math.min(Math.max(Math.trunc(rawLimit), 1), 50)
+    : 30;
+  const rawCursor = req.query.cursor ? String(req.query.cursor).trim() : '';
+
+  let decodedCursor: ReturnType<typeof decodeMessageCursor> = null;
+  if (rawCursor) {
+    decodedCursor = decodeMessageCursor(rawCursor);
+    if (!decodedCursor) {
+      throw new AppError('Invalid pagination cursor.', 400, 'INVALID_CURSOR');
+    }
+  }
+
+  const convObjectId = new Types.ObjectId(id);
+  const query: Record<string, unknown> = { conversationId: convObjectId };
+  if (decodedCursor) {
+    if (decodedCursor.id) {
+      query.$or = [
+        { createdAt: { $lt: decodedCursor.createdAt } },
+        { createdAt: decodedCursor.createdAt, _id: { $lt: decodedCursor.id } },
+      ];
+    } else {
+      query.createdAt = { $lt: decodedCursor.createdAt };
+    }
+  }
+
+  // Strictly scope admin direct-message inspector to communities & groups
+  const [conv, docs] = await Promise.all([
+    Conversation.findOne({
+      _id: convObjectId,
+      type: { $in: ['community', 'group'] },
+    })
+      .select('_id type name')
+      .lean(),
+    Message.find(query)
+      .select(MESSAGE_LIST_SELECT)
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(limit + 1)
+      .lean(),
+  ]);
+
+  if (!conv) {
+    throw new AppError(
+      'Community or group conversation not found.',
+      404,
+      'CONVERSATION_NOT_FOUND'
+    );
+  }
+
+  const hasMore = docs.length > limit;
+  const pageDocs = hasMore ? docs.slice(0, limit) : docs;
+  pageDocs.reverse();
+
+  const oldestDoc = pageDocs.length > 0 ? pageDocs[0] : null;
+  const nextCursor =
+    hasMore && oldestDoc
+      ? encodeMessageCursor(oldestDoc.createdAt, oldestDoc._id.toString())
+      : null;
+
+  const messages = await hydrateAndSerializeMessages(pageDocs, null, {
+    skipPrivacy: true,
+  });
+
+  res.json({
+    success: true,
+    data: {
+      conversationId: conv._id.toString(),
+      conversationType: conv.type,
+      conversationName: conv.name,
+      messages,
+      hasMore,
+      nextCursor,
+    },
+  });
+}
+
+export async function deleteAdminGroup(req: AuthenticatedRequest, res: Response) {
+  const groupId = req.params.id;
+  if (!Types.ObjectId.isValid(groupId)) {
+    throw new AppError('Invalid group identifier.', 400, 'INVALID_GROUP_ID');
+  }
+
+  const group = await Conversation.findOne({ _id: groupId, type: 'group' });
+  if (!group) {
+    throw new AppError('Group not found.', 404, 'GROUP_NOT_FOUND');
+  }
+
+  const memberIds = group.participants.map((p) => p.userId.toString());
+
+  await Promise.all([
+    Message.deleteMany({ conversationId: group._id }),
+    Conversation.deleteOne({ _id: group._id }),
+  ]);
+
+  const io = getIO();
+  for (const memberId of memberIds) {
+    io?.to(`user:${memberId}`).emit('conversation:deleted', {
+      conversationId: group._id.toString(),
+    });
+  }
+
+  res.json({
+    success: true,
+    message: `Deleted group "${group.name || 'Unnamed Group'}".`,
   });
 }
 
@@ -351,11 +820,26 @@ export async function deleteAdminCommunity(req: AuthenticatedRequest, res: Respo
     throw new AppError('Community not found.', 404, 'COMMUNITY_NOT_FOUND');
   }
 
+  const convId = community.conversationId.toString();
+  const memberIds = community.members.map((m) => m.userId.toString());
+
   await Promise.all([
     Message.deleteMany({ conversationId: community.conversationId }),
     Conversation.deleteOne({ _id: community.conversationId }),
     Community.deleteOne({ _id: community._id }),
   ]);
+
+  const io = getIO();
+  io?.to(`conversation:${convId}`).emit('community:deleted', {
+    communityId: community._id.toString(),
+    communityName: community.name,
+  });
+  for (const memberId of memberIds) {
+    io?.to(`user:${memberId}`).emit('community:deleted', {
+      communityId: community._id.toString(),
+      communityName: community.name,
+    });
+  }
 
   res.json({
     success: true,
@@ -369,15 +853,20 @@ export async function listVirtualCharacters(_req: AuthenticatedRequest, res: Res
     .sort({ createdAt: -1 })
     .limit(100);
 
-  const convCounts = await Promise.all(
-    characters.map((c) =>
-      Conversation.countDocuments({ 'participants.userId': c._id })
-    )
-  );
+  const [convCounts, todayCounts] = await Promise.all([
+    Promise.all(
+      characters.map((c) =>
+        Conversation.countDocuments({ 'participants.userId': c._id })
+      )
+    ),
+    Promise.all(characters.map((c) => getCharacterMessagesSentToday(c))),
+  ]);
 
   res.json({
     success: true,
-    data: characters.map((c, idx) => serializeVirtualCharacter(c, convCounts[idx] || 0)),
+    data: characters.map((c, idx) =>
+      serializeVirtualCharacter(c, convCounts[idx] || 0, todayCounts[idx] || 0)
+    ),
   });
 }
 
@@ -412,6 +901,15 @@ export async function createVirtualCharacter(req: AuthenticatedRequest, res: Res
       autoEngage: parsed.autoEngage,
       realisticSchedule: parsed.realisticSchedule,
       timezoneOffsetMinutes: parsed.timezoneOffsetMinutes,
+      preferredLanguage: parsed.preferredLanguage,
+      replyPace: parsed.replyPace,
+      allowProactiveInitiative: parsed.allowProactiveInitiative,
+      quietHoursEnabled: parsed.quietHoursEnabled,
+      quietHoursStart: parsed.quietHoursStart,
+      quietHoursEnd: parsed.quietHoursEnd,
+      dailyMessageLimit: parsed.dailyMessageLimit,
+      customRules: parsed.customRules,
+      blockedUserIds: [],
     },
     isVerified: true,
     onlineStatus: true,
@@ -421,7 +919,7 @@ export async function createVirtualCharacter(req: AuthenticatedRequest, res: Res
   res.status(201).json({
     success: true,
     message: `Created virtual character "${character.fullName}".`,
-    data: serializeVirtualCharacter(character, 0),
+    data: serializeVirtualCharacter(character, 0, 0),
   });
 }
 
@@ -477,6 +975,21 @@ export async function updateVirtualCharacter(req: AuthenticatedRequest, res: Res
       parsed.realisticSchedule ?? currentConfig.realisticSchedule ?? false,
     timezoneOffsetMinutes:
       parsed.timezoneOffsetMinutes ?? currentConfig.timezoneOffsetMinutes ?? 360,
+    preferredLanguage:
+      parsed.preferredLanguage ?? currentConfig.preferredLanguage ?? 'auto',
+    replyPace: parsed.replyPace ?? currentConfig.replyPace ?? 'natural',
+    allowProactiveInitiative:
+      parsed.allowProactiveInitiative ?? currentConfig.allowProactiveInitiative ?? true,
+    quietHoursEnabled:
+      parsed.quietHoursEnabled ?? currentConfig.quietHoursEnabled ?? false,
+    quietHoursStart:
+      parsed.quietHoursStart ?? currentConfig.quietHoursStart ?? '01:00',
+    quietHoursEnd:
+      parsed.quietHoursEnd ?? currentConfig.quietHoursEnd ?? '07:30',
+    dailyMessageLimit:
+      parsed.dailyMessageLimit ?? currentConfig.dailyMessageLimit ?? 0,
+    customRules: parsed.customRules ?? currentConfig.customRules ?? '',
+    blockedUserIds: currentConfig.blockedUserIds || [],
   };
   if (parsed.isActive !== undefined) {
     character.onlineStatus = parsed.isActive;
@@ -484,14 +997,106 @@ export async function updateVirtualCharacter(req: AuthenticatedRequest, res: Res
   character.markModified('virtualConfig');
   await character.save();
 
-  const convCount = await Conversation.countDocuments({
-    'participants.userId': character._id,
-  });
+  const [convCount, sentToday] = await Promise.all([
+    Conversation.countDocuments({ 'participants.userId': character._id }),
+    getCharacterMessagesSentToday(character),
+  ]);
 
   res.json({
     success: true,
     message: `Updated "${character.fullName}".`,
-    data: serializeVirtualCharacter(character, convCount),
+    data: serializeVirtualCharacter(character, convCount, sentToday),
+  });
+}
+
+export async function blockVirtualCharacterUser(
+  req: AuthenticatedRequest,
+  res: Response
+) {
+  const id = req.params.id;
+  if (!Types.ObjectId.isValid(id)) {
+    throw new AppError('Invalid character identifier.', 400, 'INVALID_USER_ID');
+  }
+  const parsed = blockCharacterUserSchema.parse(req.body);
+  if (!Types.ObjectId.isValid(parsed.userId)) {
+    throw new AppError('Invalid target user identifier.', 400, 'INVALID_USER_ID');
+  }
+  if (id === parsed.userId) {
+    throw new AppError('A character cannot block itself.', 400, 'INVALID_TARGET');
+  }
+
+  const [character, targetUser] = await Promise.all([
+    User.findOne({ _id: id, isVirtualCharacter: true }),
+    User.findById(parsed.userId).select('fullName username'),
+  ]);
+  if (!character) {
+    throw new AppError('Virtual character not found.', 404, 'USER_NOT_FOUND');
+  }
+  if (!targetUser) {
+    throw new AppError('User not found.', 404, 'USER_NOT_FOUND');
+  }
+
+  await Promise.all([
+    User.updateOne(
+      { _id: character._id, isVirtualCharacter: true },
+      { $addToSet: { 'virtualConfig.blockedUserIds': new Types.ObjectId(parsed.userId) } }
+    ),
+    VirtualPendingReply.updateMany(
+      {
+        characterId: character._id,
+        senderUserId: new Types.ObjectId(parsed.userId),
+        status: 'pending',
+      },
+      { $set: { status: 'cancelled' } }
+    ),
+  ]);
+
+  const refreshed = await User.findOne({ _id: id, isVirtualCharacter: true }).select(
+    '+virtualConfig.apiKey'
+  );
+  if (!refreshed) {
+    throw new AppError('Virtual character not found.', 404, 'USER_NOT_FOUND');
+  }
+  const [convCount, sentToday] = await Promise.all([
+    Conversation.countDocuments({ 'participants.userId': refreshed._id }),
+    getCharacterMessagesSentToday(refreshed),
+  ]);
+
+  res.json({
+    success: true,
+    message: `${refreshed.fullName} will no longer message ${targetUser.fullName}.`,
+    data: serializeVirtualCharacter(refreshed, convCount, sentToday),
+  });
+}
+
+export async function unblockVirtualCharacterUser(
+  req: AuthenticatedRequest,
+  res: Response
+) {
+  const { id, userId } = req.params;
+  if (!Types.ObjectId.isValid(id) || !Types.ObjectId.isValid(userId)) {
+    throw new AppError('Invalid identifier.', 400, 'INVALID_USER_ID');
+  }
+
+  const updated = await User.findOneAndUpdate(
+    { _id: id, isVirtualCharacter: true },
+    { $pull: { 'virtualConfig.blockedUserIds': new Types.ObjectId(userId) } },
+    { returnDocument: 'after' }
+  ).select('+virtualConfig.apiKey');
+
+  if (!updated) {
+    throw new AppError('Virtual character not found.', 404, 'USER_NOT_FOUND');
+  }
+
+  const [convCount, sentToday] = await Promise.all([
+    Conversation.countDocuments({ 'participants.userId': updated._id }),
+    getCharacterMessagesSentToday(updated),
+  ]);
+
+  res.json({
+    success: true,
+    message: `Removed restriction for ${updated.fullName}.`,
+    data: serializeVirtualCharacter(updated, convCount, sentToday),
   });
 }
 

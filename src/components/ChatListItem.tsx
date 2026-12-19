@@ -91,6 +91,7 @@ export function ChatListItem({
         onContextMenu={handleContextMenu}
         onMouseEnter={() => onPrefetch?.()}
         onPointerDown={() => onPrefetch?.()}
+        onFocus={() => onPrefetch?.()}
         onTouchStart={handleTouchStart}
         onTouchEnd={clearLongPress}
         onTouchMove={clearLongPress}

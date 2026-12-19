@@ -482,17 +482,27 @@ export interface AdminOverviewStats {
   adminCount: number;
   virtualCharacterCount?: number;
   totalCommunities: number;
+  totalGroups?: number;
   totalConversations: number;
   totalMessages: number;
 }
 
 export interface AdminCommunityItem {
   id: string;
+  type?: 'community' | 'group';
+  conversationId?: string;
   name: string;
   description: string;
+  image?: string;
   privacy: 'public' | 'private';
   memberCount: number;
   pendingCount: number;
+  messageCount?: number;
+  lastMessage?: {
+    content: string;
+    messageType: string;
+    createdAt: string;
+  } | null;
   owner: {
     id: string;
     fullName: string;
@@ -500,6 +510,49 @@ export interface AdminCommunityItem {
   } | null;
   createdAt: string;
 }
+
+export interface AdminSpaceMember {
+  role: CommunityRole;
+  joinedAt: string;
+  user: {
+    id: string;
+    fullName: string;
+    username: string;
+    avatar: string;
+    onlineStatus: boolean;
+    isVerified: boolean;
+    isVirtualCharacter: boolean;
+    accountRole: string;
+  };
+}
+
+export interface AdminSpaceDetail {
+  id: string;
+  type: 'community' | 'group';
+  conversationId: string;
+  name: string;
+  description: string;
+  image: string;
+  privacy: 'public' | 'private';
+  memberCount: number;
+  messageCount: number;
+  pendingCount: number;
+  settings: CommunitySettings | null;
+  members: AdminSpaceMember[];
+  pendingRequests: Array<{
+    id: string;
+    fullName: string;
+    username: string;
+    avatar: string;
+    onlineStatus: boolean;
+    isVerified: boolean;
+    isVirtualCharacter: boolean;
+  }>;
+  createdAt: string;
+}
+
+export type VirtualCharacterLanguage = 'auto' | 'banglish' | 'bangla' | 'english';
+export type VirtualCharacterReplyPace = 'instant' | 'natural' | 'slow';
 
 export interface VirtualCharacter {
   id: string;
@@ -513,6 +566,21 @@ export interface VirtualCharacter {
   autoEngage: boolean;
   realisticSchedule?: boolean;
   timezoneOffsetMinutes?: number;
+  preferredLanguage?: VirtualCharacterLanguage;
+  replyPace?: VirtualCharacterReplyPace;
+  allowProactiveInitiative?: boolean;
+  quietHoursEnabled?: boolean;
+  quietHoursStart?: string;
+  quietHoursEnd?: string;
+  dailyMessageLimit?: number;
+  customRules?: string;
+  blockedUserIds?: string[];
+  localTimeDisplay?: string;
+  localDateDisplay?: string;
+  localDayOfWeek?: string;
+  utcOffsetLabel?: string;
+  isQuietHoursNow?: boolean;
+  messagesSentToday?: number;
   hasApiKey: boolean;
   apiKeyMasked: string;
   conversationCount: number;

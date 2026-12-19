@@ -20,60 +20,99 @@ import { resolveUserSettings } from '../utils/serializers.ts';
 import { BLINK_AI_SERIALIZED_SENDER } from '../services/ai/blinkIdentity.ts';
 import { createConversationSchema } from '../validators/schemas.ts';
 
+type FormatConversationPreload = {
+  userMap?: Map<string, ReturnType<typeof serializeUserWithPrivacy>>;
+  communityRoleMap?: Map<string, Record<string, string>>;
+  pinnedMap?: Map<string, Record<string, any>>;
+  unreadMap?: Map<string, number>;
+};
+
 async function formatConversation(
   conv: IConversation | (Record<string, any> & { _id: Types.ObjectId }),
   currentUserId: string,
-  sharedContext?: ViewerRelationshipContext
+  sharedContext?: ViewerRelationshipContext,
+  preload?: FormatConversationPreload
 ) {
   const selfPart = conv.participants.find(
     (p: { userId: { toString(): string } }) => p.userId.toString() === currentUserId
   );
 
+  const convIdStr = conv._id.toString();
   const participantIds = conv.participants.map((p: { userId: Types.ObjectId }) => p.userId);
   const participantIdStrings = participantIds.map((id: Types.ObjectId) => id.toString());
 
-  const [users, context, community, unreadCount, pinnedDoc] = await Promise.all([
-    User.find({ _id: { $in: participantIds } }).select(PUBLIC_USER_SELECT).lean(),
-    sharedContext
-      ? Promise.resolve(sharedContext)
-      : getViewerRelationshipContext(currentUserId, participantIdStrings),
-    conv.communityId
-      ? Community.findById(conv.communityId).select('members').lean()
-      : Promise.resolve(null),
-    Message.countDocuments({
-      conversationId: conv._id,
-      senderId: { $ne: currentUserId },
-      createdAt: { $gt: selfPart?.lastReadAt || new Date(0) },
-      deletedAt: null,
-      deletedFor: { $ne: currentUserId },
-      $or: [
-        { messageType: { $ne: 'call_event' } },
-        { messageType: 'call_event', 'callEvent.callStatus': 'missed' },
-      ],
-    }),
-    conv.pinnedMessageId
-      ? Message.findById(conv.pinnedMessageId)
-          .populate('senderId', 'fullName username avatar')
-          .lean()
-      : Promise.resolve(null),
-  ]);
+  let userMap = preload?.userMap;
+  let communityRoles: Record<string, string> = {};
+  let unreadCount = preload?.unreadMap?.get(convIdStr);
+  let pinnedDoc: Record<string, any> | null | undefined = conv.pinnedMessageId
+    ? preload?.pinnedMap?.get(conv.pinnedMessageId.toString())
+    : null;
 
-  const userMap = new Map(
-    users.map((u) => [u._id.toString(), serializeUserWithPrivacy(u, context)])
-  );
+  const missingUsers = !userMap;
+  const missingCommunity =
+    Boolean(conv.communityId) &&
+    !preload?.communityRoleMap?.has(conv.communityId!.toString());
+  const missingUnread = unreadCount === undefined;
+  const missingPinned =
+    Boolean(conv.pinnedMessageId) &&
+    !preload?.pinnedMap?.has(conv.pinnedMessageId!.toString());
 
-  const communityRoles: Record<string, string> = {};
-  if (community) {
-    for (const m of community.members) {
-      communityRoles[m.userId.toString()] = m.role;
+  if (missingUsers || missingCommunity || missingUnread || missingPinned) {
+    const [users, context, community, countedUnread, fetchedPinned] = await Promise.all([
+      missingUsers
+        ? User.find({ _id: { $in: participantIds } }).select(PUBLIC_USER_SELECT).lean()
+        : Promise.resolve(null),
+      missingUsers
+        ? sharedContext
+          ? Promise.resolve(sharedContext)
+          : getViewerRelationshipContext(currentUserId, participantIdStrings)
+        : Promise.resolve(null),
+      missingCommunity && conv.communityId
+        ? Community.findById(conv.communityId).select('members').lean()
+        : Promise.resolve(null),
+      missingUnread
+        ? Message.countDocuments({
+            conversationId: conv._id,
+            senderId: { $ne: new Types.ObjectId(currentUserId) },
+            createdAt: { $gt: selfPart?.lastReadAt || new Date(0) },
+            deletedAt: null,
+            deletedFor: { $ne: new Types.ObjectId(currentUserId) },
+            $or: [
+              { messageType: { $ne: 'call_event' } },
+              { messageType: 'call_event', 'callEvent.callStatus': 'missed' },
+            ],
+          })
+        : Promise.resolve(unreadCount ?? 0),
+      missingPinned && conv.pinnedMessageId
+        ? Message.findById(conv.pinnedMessageId)
+            .populate('senderId', 'fullName username avatar')
+            .lean()
+        : Promise.resolve(null),
+    ]);
+
+    if (users && context) {
+      userMap = new Map(
+        users.map((u) => [u._id.toString(), serializeUserWithPrivacy(u, context)])
+      );
     }
+    if (community) {
+      for (const m of community.members) {
+        communityRoles[m.userId.toString()] = m.role;
+      }
+    }
+    unreadCount = countedUnread;
+    if (missingPinned) {
+      pinnedDoc = fetchedPinned as Record<string, any> | null;
+    }
+  } else if (conv.communityId && preload?.communityRoleMap) {
+    communityRoles = preload.communityRoleMap.get(conv.communityId.toString()) || {};
   }
 
   const participants = conv.participants.map(
     (p: { userId: { toString(): string }; role: string; lastReadAt: Date }) => ({
       userId: p.userId.toString(),
       role: communityRoles[p.userId.toString()] || p.role,
-      user: userMap.get(p.userId.toString()) || null,
+      user: userMap?.get(p.userId.toString()) || null,
       lastReadAt: p.lastReadAt,
     })
   );
@@ -95,7 +134,7 @@ async function formatConversation(
   }
 
   return {
-    id: conv._id.toString(),
+    id: convIdStr,
     type: conv.type,
     name: conv.type === 'direct' ? peer?.fullName || 'Unknown User' : conv.name,
     username: conv.type === 'direct' ? peer?.username || '' : '',
@@ -117,7 +156,7 @@ async function formatConversation(
         }
       : null,
     pinnedMessage,
-    unreadCount,
+    unreadCount: unreadCount ?? 0,
     isPinned: Boolean(selfPart?.pinnedAt),
     pinnedAt: selfPart?.pinnedAt || null,
     isMuted: Boolean(selfPart?.mutedUntil && selfPart.mutedUntil > new Date()),
@@ -131,11 +170,12 @@ async function formatConversation(
 export async function listConversations(req: AuthenticatedRequest, res: Response) {
   const userId = req.userId!;
   const filter = String(req.query.filter || 'all');
+  const viewerObjId = new Types.ObjectId(userId);
 
   const query: Record<string, unknown> = {
     participants: {
       $elemMatch: {
-        userId: new Types.ObjectId(userId),
+        userId: viewerObjId,
         deletedAt: null,
       },
     },
@@ -146,14 +186,98 @@ export async function listConversations(req: AuthenticatedRequest, res: Response
   }
 
   const convs = await Conversation.find(query).sort({ updatedAt: -1 }).limit(100).lean();
+  if (convs.length === 0) {
+    return res.json({ success: true, data: [] });
+  }
+
   const allParticipantIds = Array.from(
+    new Set(convs.flatMap((c) => c.participants.map((p) => p.userId.toString())))
+  );
+  const communityIds = Array.from(
     new Set(
-      convs.flatMap((c) => c.participants.map((p) => p.userId.toString()))
+      convs
+        .map((c) => (c.communityId ? c.communityId.toString() : ''))
+        .filter(Boolean)
     )
   );
-  const sharedContext = await getViewerRelationshipContext(userId, allParticipantIds);
+  const pinnedIds = Array.from(
+    new Set(
+      convs
+        .map((c) => (c.pinnedMessageId ? c.pinnedMessageId.toString() : ''))
+        .filter(Boolean)
+    )
+  );
+
+  const [sharedContext, allUsers, communities, pinnedDocs, unreadCounts] =
+    await Promise.all([
+      getViewerRelationshipContext(userId, allParticipantIds),
+      User.find({ _id: { $in: allParticipantIds } }).select(PUBLIC_USER_SELECT).lean(),
+      communityIds.length > 0
+        ? Community.find({ _id: { $in: communityIds } }).select('members').lean()
+        : Promise.resolve([]),
+      pinnedIds.length > 0
+        ? Message.find({ _id: { $in: pinnedIds } })
+            .populate('senderId', 'fullName username avatar')
+            .lean()
+        : Promise.resolve([]),
+      Promise.all(
+        convs.map((c) => {
+          const selfPart = c.participants.find(
+            (p) => p.userId.toString() === userId
+          );
+          const lastReadAt = selfPart?.lastReadAt || new Date(0);
+          const lastMsgAt = c.lastMessage?.createdAt;
+          // Skip DB count completely if last message is already read
+          if (
+            !lastMsgAt ||
+            new Date(lastMsgAt).getTime() <= new Date(lastReadAt).getTime()
+          ) {
+            return Promise.resolve(0);
+          }
+          return Message.countDocuments({
+            conversationId: c._id,
+            senderId: { $ne: viewerObjId },
+            createdAt: { $gt: lastReadAt },
+            deletedAt: null,
+            deletedFor: { $ne: viewerObjId },
+            $or: [
+              { messageType: { $ne: 'call_event' } },
+              { messageType: 'call_event', 'callEvent.callStatus': 'missed' },
+            ],
+          });
+        })
+      ),
+    ]);
+
+  const userMap = new Map(
+    allUsers.map((u) => [u._id.toString(), serializeUserWithPrivacy(u, sharedContext)])
+  );
+  const communityRoleMap = new Map<string, Record<string, string>>();
+  for (const comm of communities) {
+    const roles: Record<string, string> = {};
+    for (const m of comm.members) {
+      roles[m.userId.toString()] = m.role;
+    }
+    communityRoleMap.set(comm._id.toString(), roles);
+  }
+  const pinnedMap = new Map<string, Record<string, any>>();
+  for (const p of pinnedDocs) {
+    pinnedMap.set(p._id.toString(), p as unknown as Record<string, any>);
+  }
+  const unreadMap = new Map<string, number>();
+  convs.forEach((c, idx) => {
+    unreadMap.set(c._id.toString(), unreadCounts[idx] || 0);
+  });
+
+  const preload: FormatConversationPreload = {
+    userMap,
+    communityRoleMap,
+    pinnedMap,
+    unreadMap,
+  };
+
   const formatted = await Promise.all(
-    convs.map((c) => formatConversation(c, userId, sharedContext))
+    convs.map((c) => formatConversation(c, userId, sharedContext, preload))
   );
 
   let filtered = formatted;

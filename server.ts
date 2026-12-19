@@ -1,5 +1,6 @@
 import http from 'node:http';
 import path from 'node:path';
+import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
@@ -63,6 +64,7 @@ async function bootstrap() {
     })
   );
 
+  app.use(compression({ threshold: 512 }));
   app.use(cookieParser());
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: true, limit: '2mb' }));

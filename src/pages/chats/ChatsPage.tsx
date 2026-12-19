@@ -155,10 +155,10 @@ export function ChatsPage() {
     }
     if (!queryConversations || queryConversations.length === 0) return;
     const timer = setTimeout(() => {
-      for (const conv of queryConversations.slice(0, 3)) {
+      for (const conv of queryConversations.slice(0, 6)) {
         prefetchThread(conv);
       }
-    }, 120);
+    }, 30);
     return () => clearTimeout(timer);
   }, [userId, conversations, queryConversations, qc, prefetchThread]);
 

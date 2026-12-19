@@ -1,17 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Ban,
   Brain,
   CheckCircle2,
   Edit3,
   Eye,
   EyeOff,
-  KeyRound,
   LogIn,
   MessageSquare,
+  Moon,
   Plus,
   RefreshCw,
   Search,
-  ShieldCheck,
   Sparkles,
   Sun,
   Trash2,
@@ -21,6 +21,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { Navigate, useNavigate } from 'react-router-dom';
+import { AdminSpaceInspectorModal } from '../../components/AdminSpaceInspectorModal';
 import { AppHeader } from '../../components/AppHeader';
 import { Modal } from '../../components/Modal';
 import { PrimaryButton } from '../../components/PrimaryButton';
@@ -31,10 +32,25 @@ import { adminApi, extractApiError, setStoredAuthToken } from '../../services/ap
 import type {
   AdminCommunityItem,
   AdminOverviewStats,
+  AdminSpaceMember,
   User,
   VirtualCharacter,
   VirtualCharacterInsights,
+  VirtualCharacterLanguage,
+  VirtualCharacterReplyPace,
 } from '../../types';
+
+const TIMEZONE_PRESETS = [
+  { label: 'UTC+6 (Dhaka / Bangladesh)', value: 360 },
+  { label: 'UTC+5:30 (Kolkata / India)', value: 330 },
+  { label: 'UTC+5 (Karachi / Pakistan)', value: 300 },
+  { label: 'UTC+4 (Dubai / UAE)', value: 240 },
+  { label: 'UTC+3 (Riyadh / Saudi)', value: 180 },
+  { label: 'UTC+8 (Singapore / Kuala Lumpur)', value: 480 },
+  { label: 'UTC+0 (London / GMT)', value: 0 },
+  { label: 'UTC-5 (New York / EST)', value: -300 },
+  { label: 'UTC-8 (Los Angeles / PST)', value: -480 },
+];
 
 export function AdminPage() {
   const navigate = useNavigate();
@@ -46,6 +62,10 @@ export function AdminPage() {
   const [users, setUsers] = useState<User[]>([]);
   const [regularUsers, setRegularUsers] = useState<User[]>([]);
   const [communities, setCommunities] = useState<AdminCommunityItem[]>([]);
+  const [groups, setGroups] = useState<AdminCommunityItem[]>([]);
+  const [spaceFilter, setSpaceFilter] = useState<'all' | 'communities' | 'groups'>('all');
+  const [spaceSearchQuery, setSpaceSearchQuery] = useState('');
+  const [inspectSpace, setInspectSpace] = useState<AdminCommunityItem | null>(null);
   const [characters, setCharacters] = useState<VirtualCharacter[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [userTypeFilter, setUserTypeFilter] = useState<
@@ -71,8 +91,22 @@ export function AdminPage() {
   const [showCharApiKey, setShowCharApiKey] = useState(false);
   const [charAutoEngage, setCharAutoEngage] = useState(true);
   const [charRealisticSchedule, setCharRealisticSchedule] = useState(false);
+  const [charTimezoneOffset, setCharTimezoneOffset] = useState(360);
+  const [charLanguage, setCharLanguage] = useState<VirtualCharacterLanguage>('auto');
+  const [charReplyPace, setCharReplyPace] = useState<VirtualCharacterReplyPace>('natural');
+  const [charAllowProactive, setCharAllowProactive] = useState(true);
+  const [charQuietEnabled, setCharQuietEnabled] = useState(false);
+  const [charQuietStart, setCharQuietStart] = useState('01:00');
+  const [charQuietEnd, setCharQuietEnd] = useState('07:30');
+  const [charDailyLimit, setCharDailyLimit] = useState(0);
+  const [charCustomRules, setCharCustomRules] = useState('');
   const [charIsActive, setCharIsActive] = useState(true);
   const [savingChar, setSavingChar] = useState(false);
+
+  // Per-Character Blocklist Modal
+  const [blocklistChar, setBlocklistChar] = useState<VirtualCharacter | null>(null);
+  const [blockSearchQuery, setBlockSearchQuery] = useState('');
+  const [blockBusyUserId, setBlockBusyUserId] = useState<string | null>(null);
 
   // Build Connection Modal
   const [connectChar, setConnectChar] = useState<VirtualCharacter | null>(null);
@@ -90,14 +124,16 @@ export function AdminPage() {
   const [clearingPeerId, setClearingPeerId] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
-    const [overview, commList, charList, nonCharUsers] = await Promise.all([
+    const [overview, commList, groupList, charList, nonCharUsers] = await Promise.all([
       adminApi.getOverview(),
       adminApi.listCommunities(),
+      adminApi.listGroups(),
       adminApi.listVirtualCharacters(),
       adminApi.listUsers('', 'users'),
     ]);
     setStats(overview.stats);
     setCommunities(commList);
+    setGroups(groupList);
     setCharacters(charList);
     setRegularUsers(nonCharUsers);
   }, []);
@@ -150,6 +186,15 @@ export function AdminPage() {
     setShowCharApiKey(false);
     setCharAutoEngage(true);
     setCharRealisticSchedule(false);
+    setCharTimezoneOffset(360);
+    setCharLanguage('auto');
+    setCharReplyPace('natural');
+    setCharAllowProactive(true);
+    setCharQuietEnabled(false);
+    setCharQuietStart('01:00');
+    setCharQuietEnd('07:30');
+    setCharDailyLimit(0);
+    setCharCustomRules('');
     setCharIsActive(true);
     setCharModalOpen(true);
   };
@@ -164,6 +209,15 @@ export function AdminPage() {
     setShowCharApiKey(false);
     setCharAutoEngage(vc.autoEngage);
     setCharRealisticSchedule(Boolean(vc.realisticSchedule));
+    setCharTimezoneOffset(vc.timezoneOffsetMinutes ?? 360);
+    setCharLanguage(vc.preferredLanguage ?? 'auto');
+    setCharReplyPace(vc.replyPace ?? 'natural');
+    setCharAllowProactive(vc.allowProactiveInitiative ?? true);
+    setCharQuietEnabled(Boolean(vc.quietHoursEnabled));
+    setCharQuietStart(vc.quietHoursStart || '01:00');
+    setCharQuietEnd(vc.quietHoursEnd || '07:30');
+    setCharDailyLimit(vc.dailyMessageLimit ?? 0);
+    setCharCustomRules(vc.customRules || '');
     setCharIsActive(vc.isActive);
     setCharModalOpen(true);
   };
@@ -178,6 +232,7 @@ export function AdminPage() {
       showToast('Describe the personality & behavior (at least 5 characters).', 'error');
       return;
     }
+    const clampedLimit = Math.min(500, Math.max(0, Math.trunc(Number(charDailyLimit) || 0)));
 
     setSavingChar(true);
     try {
@@ -191,6 +246,15 @@ export function AdminPage() {
           isActive: charIsActive,
           autoEngage: charAutoEngage,
           realisticSchedule: charRealisticSchedule,
+          timezoneOffsetMinutes: charTimezoneOffset,
+          preferredLanguage: charLanguage,
+          replyPace: charReplyPace,
+          allowProactiveInitiative: charAllowProactive,
+          quietHoursEnabled: charQuietEnabled,
+          quietHoursStart: charQuietStart,
+          quietHoursEnd: charQuietEnd,
+          dailyMessageLimit: clampedLimit,
+          customRules: charCustomRules.trim(),
         });
         setCharacters((prev) =>
           prev.map((c) => (c.id === editingChar.id ? res.data : c))
@@ -205,6 +269,15 @@ export function AdminPage() {
           apiKey: charApiKey.trim() || undefined,
           autoEngage: charAutoEngage,
           realisticSchedule: charRealisticSchedule,
+          timezoneOffsetMinutes: charTimezoneOffset,
+          preferredLanguage: charLanguage,
+          replyPace: charReplyPace,
+          allowProactiveInitiative: charAllowProactive,
+          quietHoursEnabled: charQuietEnabled,
+          quietHoursStart: charQuietStart,
+          quietHoursEnd: charQuietEnd,
+          dailyMessageLimit: clampedLimit,
+          customRules: charCustomRules.trim(),
         });
         setCharacters((prev) => [res.data, ...prev]);
         showToast(`Created ${res.data.fullName} (@${res.data.username}).`, 'success');
@@ -215,6 +288,40 @@ export function AdminPage() {
       showToast(extractApiError(err).message, 'error');
     } finally {
       setSavingChar(false);
+    }
+  };
+
+  const handleBlockUserForCharacter = async (targetUserId: string) => {
+    if (!blocklistChar) return;
+    setBlockBusyUserId(targetUserId);
+    try {
+      const res = await adminApi.blockVirtualCharacterUser(blocklistChar.id, targetUserId);
+      setCharacters((prev) =>
+        prev.map((c) => (c.id === blocklistChar.id ? res.data : c))
+      );
+      setBlocklistChar(res.data);
+      showToast(res.message, 'info');
+    } catch (err) {
+      showToast(extractApiError(err).message, 'error');
+    } finally {
+      setBlockBusyUserId(null);
+    }
+  };
+
+  const handleUnblockUserForCharacter = async (targetUserId: string) => {
+    if (!blocklistChar) return;
+    setBlockBusyUserId(targetUserId);
+    try {
+      const res = await adminApi.unblockVirtualCharacterUser(blocklistChar.id, targetUserId);
+      setCharacters((prev) =>
+        prev.map((c) => (c.id === blocklistChar.id ? res.data : c))
+      );
+      setBlocklistChar(res.data);
+      showToast(res.message, 'success');
+    } catch (err) {
+      showToast(extractApiError(err).message, 'error');
+    } finally {
+      setBlockBusyUserId(null);
     }
   };
 
@@ -235,13 +342,14 @@ export function AdminPage() {
     }
   };
 
-  const handleEnterUserAccount = async (target: User) => {
+  const handleEnterUserAccount = async (target: { id: string; fullName: string }) => {
     setBusyId(target.id);
     try {
       const res = await adminApi.enterUserAccount(target.id);
       if (res.data?.token) {
         setStoredAuthToken(res.data.token);
       }
+      setInspectSpace(null);
       setAuthenticatedUser(res.data.user);
       showToast(`Entered ${target.fullName}'s account`, 'info');
       navigate('/chats', { replace: true });
@@ -250,6 +358,10 @@ export function AdminPage() {
     } finally {
       setBusyId(null);
     }
+  };
+
+  const handleInspectorEnterMember = (member: AdminSpaceMember['user']) => {
+    void handleEnterUserAccount({ id: member.id, fullName: member.fullName });
   };
 
   const handleToggleCharacterActive = async (vc: VirtualCharacter) => {
@@ -445,13 +557,25 @@ export function AdminPage() {
   const handleConfirmDeleteCommunity = async () => {
     if (!confirmDeleteCommunity) return;
     const target = confirmDeleteCommunity;
+    const isGroup = target.type === 'group';
     setBusyId(target.id);
     try {
-      await adminApi.deleteCommunity(target.id);
-      setCommunities((prev) => prev.filter((c) => c.id !== target.id));
+      if (isGroup) {
+        await adminApi.deleteGroup(target.id);
+        setGroups((prev) => prev.filter((g) => g.id !== target.id));
+      } else {
+        await adminApi.deleteCommunity(target.id);
+        setCommunities((prev) => prev.filter((c) => c.id !== target.id));
+      }
+      if (inspectSpace?.id === target.id) {
+        setInspectSpace(null);
+      }
       setConfirmDeleteCommunity(null);
       await loadAll();
-      showToast(`Deleted community "${target.name}".`, 'success');
+      showToast(
+        `Deleted ${isGroup ? 'group' : 'community'} "${target.name}".`,
+        'success'
+      );
     } catch (err) {
       showToast(extractApiError(err).message, 'error');
     } finally {
@@ -459,216 +583,200 @@ export function AdminPage() {
     }
   };
 
+  const allSpaces: AdminCommunityItem[] = [
+    ...communities.map((c) => ({ ...c, type: 'community' as const })),
+    ...groups.map((g) => ({ ...g, type: 'group' as const })),
+  ].sort((a, b) => {
+    const aTime = new Date(a.lastMessage?.createdAt || a.createdAt).getTime();
+    const bTime = new Date(b.lastMessage?.createdAt || b.createdAt).getTime();
+    return bTime - aTime;
+  });
+
+  const normalizedSpaceQ = spaceSearchQuery.trim().toLowerCase();
+  const visibleSpaces = allSpaces.filter((space) => {
+    if (spaceFilter === 'communities' && space.type !== 'community') return false;
+    if (spaceFilter === 'groups' && space.type !== 'group') return false;
+    if (!normalizedSpaceQ) return true;
+    return (
+      space.name.toLowerCase().includes(normalizedSpaceQ) ||
+      (space.description || '').toLowerCase().includes(normalizedSpaceQ) ||
+      (space.owner?.username || '').toLowerCase().includes(normalizedSpaceQ) ||
+      (space.owner?.fullName || '').toLowerCase().includes(normalizedSpaceQ)
+    );
+  });
+
   const connectableUsers = regularUsers.filter((u) => u.id !== connectChar?.id);
 
   return (
     <div className="flex-1 flex flex-col h-full bg-[#181818] overflow-hidden">
       <AppHeader
-        title="Admin Panel"
-        subtitle="Virtual characters, user roles, and communities"
+        title="Admin"
         showBack
         onBack={() => navigate('/profile')}
         rightSlot={
           <PrimaryButton onClick={openCreateCharacterModal} className="h-9 px-3 text-xs">
             <Plus className="w-4 h-4" />
-            <span className="hidden sm:inline">New Character</span>
+            <span>New</span>
           </PrimaryButton>
         }
       />
 
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
-        <div className="max-w-4xl mx-auto space-y-6">
-          {/* Stats Grid */}
+      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5">
+        <div className="max-w-4xl mx-auto space-y-5">
+          {/* Stats */}
           <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="rounded-2xl bg-[#202020] border border-[#303030] p-4">
-              <div className="flex items-center justify-between text-[#999999] text-xs mb-2">
-                <span>Virtual Characters</span>
-                <Sparkles className="w-4 h-4 text-[#22C55E]" />
+            <div className="rounded-xl bg-[#202020] border border-[#303030] px-4 py-3.5">
+              <div className="flex items-center justify-between text-[#999999] text-xs">
+                <span>Characters</span>
+                <Sparkles className="w-3.5 h-3.5 text-[#22C55E]" />
               </div>
-              <p className="text-2xl font-bold tabular-nums text-[#FFFFFF]">
+              <p className="text-2xl font-semibold tabular-nums text-[#FFFFFF] mt-1">
                 {stats?.virtualCharacterCount ?? characters.length}
               </p>
-              <p className="text-[11px] text-[#999999] mt-1 tabular-nums">
-                {characters.filter((c) => c.isActive).length} active personas
-              </p>
             </div>
 
-            <div className="rounded-2xl bg-[#202020] border border-[#303030] p-4">
-              <div className="flex items-center justify-between text-[#999999] text-xs mb-2">
-                <span>Total Users</span>
-                <Users className="w-4 h-4" />
+            <div className="rounded-xl bg-[#202020] border border-[#303030] px-4 py-3.5">
+              <div className="flex items-center justify-between text-[#999999] text-xs">
+                <span>Users</span>
+                <Users className="w-3.5 h-3.5" />
               </div>
-              <p className="text-2xl font-bold tabular-nums text-[#FFFFFF]">
+              <p className="text-2xl font-semibold tabular-nums text-[#FFFFFF] mt-1">
                 {stats?.totalUsers ?? '—'}
               </p>
-              <p className="text-[11px] text-[#999999] mt-1 tabular-nums">
-                {stats?.verifiedUsers ?? 0} verified · {stats?.onlineUsers ?? 0} online
-              </p>
             </div>
 
-            <div className="rounded-2xl bg-[#202020] border border-[#303030] p-4">
-              <div className="flex items-center justify-between text-[#999999] text-xs mb-2">
-                <span>Communities</span>
-                <UserCheck className="w-4 h-4" />
+            <div className="rounded-xl bg-[#202020] border border-[#303030] px-4 py-3.5">
+              <div className="flex items-center justify-between text-[#999999] text-xs">
+                <span>Spaces</span>
+                <UserCheck className="w-3.5 h-3.5" />
               </div>
-              <p className="text-2xl font-bold tabular-nums text-[#FFFFFF]">
-                {stats?.totalCommunities ?? '—'}
-              </p>
-              <p className="text-[11px] text-[#999999] mt-1 tabular-nums">
-                {stats?.totalConversations ?? 0} chats
+              <p className="text-2xl font-semibold tabular-nums text-[#FFFFFF] mt-1">
+                {(stats?.totalCommunities ?? communities.length) +
+                  (stats?.totalGroups ?? groups.length)}
               </p>
             </div>
 
-            <div className="rounded-2xl bg-[#202020] border border-[#303030] p-4">
-              <div className="flex items-center justify-between text-[#999999] text-xs mb-2">
+            <div className="rounded-xl bg-[#202020] border border-[#303030] px-4 py-3.5">
+              <div className="flex items-center justify-between text-[#999999] text-xs">
                 <span>Messages</span>
-                <MessageSquare className="w-4 h-4" />
+                <MessageSquare className="w-3.5 h-3.5" />
               </div>
-              <p className="text-2xl font-bold tabular-nums text-[#FFFFFF]">
+              <p className="text-2xl font-semibold tabular-nums text-[#FFFFFF] mt-1">
                 {stats?.totalMessages ?? '—'}
-              </p>
-              <p className="text-[11px] text-[#999999] mt-1">
-                {stats?.adminCount ?? 1} admin(s)
               </p>
             </div>
           </section>
 
           {/* Tabs */}
-          <div className="flex items-center gap-2 border-b border-[#303030] pb-3 flex-wrap">
-            <button
-              type="button"
-              onClick={() => setTab('characters')}
-              className={`px-4 h-9 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-                tab === 'characters'
-                  ? 'bg-[#FFFFFF] text-[#181818]'
-                  : 'bg-[#202020] text-[#999999] hover:text-[#FFFFFF] border border-[#303030]'
-              }`}
-            >
-              Virtual Characters ({characters.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('users')}
-              className={`px-4 h-9 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-                tab === 'users'
-                  ? 'bg-[#FFFFFF] text-[#181818]'
-                  : 'bg-[#202020] text-[#999999] hover:text-[#FFFFFF] border border-[#303030]'
-              }`}
-            >
-              All Users ({users.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('communities')}
-              className={`px-4 h-9 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-                tab === 'communities'
-                  ? 'bg-[#FFFFFF] text-[#181818]'
-                  : 'bg-[#202020] text-[#999999] hover:text-[#FFFFFF] border border-[#303030]'
-              }`}
-            >
-              Communities ({communities.length})
-            </button>
+          <div className="flex items-center gap-5 border-b border-[#303030]">
+            {(
+              [
+                { id: 'characters', label: 'Characters', count: characters.length },
+                { id: 'users', label: 'Users', count: users.length },
+                {
+                  id: 'communities',
+                  label: 'Spaces',
+                  count: communities.length + groups.length,
+                },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`pb-2.5 text-sm font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+                  tab === item.id
+                    ? 'border-[#FFFFFF] text-[#FFFFFF]'
+                    : 'border-transparent text-[#999999] hover:text-[#FFFFFF]'
+                }`}
+              >
+                {item.label}{' '}
+                <span className="text-xs text-[#999999] tabular-nums ml-1">
+                  {item.count}
+                </span>
+              </button>
+            ))}
           </div>
 
           {tab === 'characters' && (
-            <section className="space-y-4">
-              <div className="rounded-2xl bg-[#202020] border border-[#303030] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-sm font-semibold text-[#FFFFFF]">
-                    Virtual Character Accounts
-                  </h2>
-                  <p className="text-xs text-[#999999] mt-0.5">
-                    Human-like member accounts that engage users, build connections, and never break character.
-                  </p>
-                </div>
-                <PrimaryButton onClick={openCreateCharacterModal} className="shrink-0">
-                  <Plus className="w-4 h-4" />
-                  <span>Create Character</span>
-                </PrimaryButton>
-              </div>
-
+            <section className="space-y-3">
               {loading && characters.length === 0 ? (
-                <div className="rounded-2xl bg-[#202020] border border-[#303030] p-8 text-center text-sm text-[#999999]">
-                  Loading virtual characters...
+                <div className="py-12 text-center text-sm text-[#999999]">
+                  Loading...
                 </div>
               ) : characters.length === 0 ? (
-                <div className="rounded-2xl bg-[#202020] border border-[#303030] p-8 text-center space-y-3">
-                  <p className="text-sm font-medium text-[#FFFFFF]">
-                    No virtual characters created yet
-                  </p>
-                  <p className="text-xs text-[#999999] max-w-md mx-auto">
-                    Create a virtual character with a name, personality &amp; behavior, and API key to start engaging users naturally.
-                  </p>
-                  <div className="pt-1">
-                    <PrimaryButton onClick={openCreateCharacterModal}>
-                      <Plus className="w-4 h-4" />
-                      <span>Create First Character</span>
-                    </PrimaryButton>
-                  </div>
+                <div className="rounded-2xl bg-[#202020] border border-[#303030] py-12 px-4 text-center space-y-3">
+                  <p className="text-sm text-[#999999]">No characters yet</p>
+                  <PrimaryButton onClick={openCreateCharacterModal}>
+                    <Plus className="w-4 h-4" />
+                    <span>New Character</span>
+                  </PrimaryButton>
                 </div>
               ) : (
-                <div className="space-y-3">
+                <div className="space-y-2.5">
                   {characters.map((vc) => (
                     <div
                       key={vc.id}
-                      className="rounded-2xl bg-[#202020] border border-[#303030] p-4 sm:p-5 space-y-4"
+                      className="rounded-2xl bg-[#202020] border border-[#303030] p-4 space-y-3"
                     >
-                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                        <div className="flex items-start gap-3.5 min-w-0">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
                           <UserAvatar
                             src={vc.avatar}
                             name={vc.fullName}
-                            size="lg"
+                            size="md"
                             online={vc.isActive}
                           />
-                          <div className="min-w-0 space-y-1">
+                          <div className="min-w-0 space-y-0.5">
                             <div className="flex items-center gap-2 flex-wrap">
-                              <h3 className="text-base font-semibold text-[#FFFFFF] truncate">
+                              <h3 className="text-sm font-semibold text-[#FFFFFF] truncate">
                                 {vc.fullName}
                               </h3>
-                              <span
-                                className={`px-2 py-0.5 rounded-md text-[11px] font-medium border ${
-                                  vc.isActive
-                                    ? 'bg-[#22C55E]/15 border-[#22C55E]/40 text-[#22C55E]'
-                                    : 'bg-[#242424] border-[#303030] text-[#999999]'
-                                }`}
-                              >
-                                {vc.isActive ? 'Active' : 'Paused'}
-                              </span>
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#242424] border border-[#303030] text-[11px] text-[#999999]">
-                                <KeyRound className="w-3 h-3" />
-                                {vc.hasApiKey
-                                  ? `Key ${vc.apiKeyMasked}`
-                                  : 'Server Default Key'}
-                              </span>
+                              {!vc.isActive && (
+                                <span className="text-[11px] text-[#999999]">
+                                  Paused
+                                </span>
+                              )}
+                              {vc.isQuietHoursNow && (
+                                <span className="inline-flex items-center gap-1 text-[11px] text-amber-300">
+                                  <Moon className="w-3 h-3" />
+                                  Quiet
+                                </span>
+                              )}
+                              {(vc.blockedUserIds?.length || 0) > 0 && (
+                                <span className="inline-flex items-center gap-1 text-[11px] text-[#E5484D] tabular-nums">
+                                  <Ban className="w-3 h-3" />
+                                  {vc.blockedUserIds?.length}
+                                </span>
+                              )}
                             </div>
-                            <p className="text-xs text-[#999999]">
-                              @{vc.username} · {vc.conversationCount} chat
-                              {vc.conversationCount === 1 ? '' : 's'}
-                              {vc.autoEngage ? ' · Group auto-engage on' : ''}
-                              {vc.realisticSchedule ? ' · Daily busy/sleep schedule' : ''}
+                            <p className="text-xs text-[#999999] truncate tabular-nums">
+                              @{vc.username}
+                              {vc.localTimeDisplay ? ` · ${vc.localTimeDisplay}` : ''}
+                              {vc.localDayOfWeek ? ` ${vc.localDayOfWeek.slice(0, 3)}` : ''}
+                              {` · ${vc.conversationCount} chats`}
+                              {(vc.dailyMessageLimit || 0) > 0
+                                ? ` · ${vc.messagesSentToday || 0}/${vc.dailyMessageLimit}`
+                                : ''}
                             </p>
-                            {vc.bio && (
-                              <p className="text-xs text-[#FFFFFF]/80">{vc.bio}</p>
-                            )}
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
                             disabled={busyId === vc.id}
                             onClick={() => void handleEnterCharacterAccount(vc)}
-                            className="h-9 px-3 rounded-xl bg-[#FFFFFF] text-[#181818] text-xs font-semibold hover:bg-[#E8E8E8] flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                            className="h-8 px-3 rounded-lg bg-[#FFFFFF] text-[#181818] text-xs font-semibold hover:bg-[#E8E8E8] flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
                           >
                             <LogIn className="w-3.5 h-3.5" />
-                            <span>Enter Account</span>
+                            <span>Enter</span>
                           </button>
                           <button
                             type="button"
                             disabled={busyId === vc.id}
                             onClick={() => openConnectModal(vc)}
-                            className="h-9 px-3 rounded-xl bg-[#242424] border border-[#303030] text-xs font-medium text-[#FFFFFF] hover:bg-[#303030] flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                            className="h-8 px-3 rounded-lg bg-[#242424] border border-[#303030] text-xs font-medium text-[#FFFFFF] hover:bg-[#303030] flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
                           >
                             <UserPlus className="w-3.5 h-3.5" />
                             <span>Connect</span>
@@ -676,46 +784,55 @@ export function AdminPage() {
                         </div>
                       </div>
 
-                      <div className="rounded-xl bg-[#181818] border border-[#303030] p-3">
-                        <p className="text-[11px] font-medium text-[#999999] uppercase tracking-wider mb-1">
-                          Personality &amp; Behavior
-                        </p>
-                        <p className="text-xs text-[#FFFFFF]/90 whitespace-pre-wrap leading-relaxed">
-                          {vc.personality}
-                        </p>
-                      </div>
+                      <p className="text-xs text-[#999999] line-clamp-2 leading-relaxed">
+                        {vc.personality}
+                      </p>
 
-                      <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#303030]/70 flex-wrap">
                         <button
                           type="button"
                           disabled={busyId === vc.id}
                           onClick={() => void handleToggleCharacterActive(vc)}
-                          className="h-8 px-3 rounded-lg bg-[#242424] border border-[#303030] text-xs text-[#999999] hover:text-[#FFFFFF] transition-colors cursor-pointer"
+                          className="h-7 px-2.5 rounded-lg text-xs text-[#999999] hover:text-[#FFFFFF] hover:bg-[#242424] transition-colors cursor-pointer"
                         >
-                          {vc.isActive ? 'Pause Replies' : 'Activate Replies'}
+                          {vc.isActive ? 'Pause' : 'Activate'}
                         </button>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBlocklistChar(vc);
+                              setBlockSearchQuery('');
+                            }}
+                            title="Blocklist"
+                            className="h-7 px-2.5 rounded-lg bg-[#242424] border border-[#303030] text-xs text-[#FFFFFF] hover:bg-[#303030] flex items-center gap-1 transition-colors cursor-pointer"
+                          >
+                            <Ban className="w-3 h-3 text-[#E5484D]" />
+                            <span>Block</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => void openInsightsModal(vc)}
-                            className="h-8 px-3 rounded-lg bg-[#242424] border border-[#303030] text-xs font-medium text-[#FFFFFF] hover:bg-[#303030] flex items-center gap-1.5 transition-colors cursor-pointer"
+                            title="Mood & Memory"
+                            className="h-7 px-2.5 rounded-lg bg-[#242424] border border-[#303030] text-xs text-[#FFFFFF] hover:bg-[#303030] flex items-center gap-1 transition-colors cursor-pointer"
                           >
-                            <Brain className="w-3.5 h-3.5" />
-                            <span>Mood &amp; Memory</span>
+                            <Brain className="w-3 h-3" />
+                            <span>Memory</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => openEditCharacterModal(vc)}
-                            className="h-8 px-3 rounded-lg bg-[#242424] border border-[#303030] text-xs font-medium text-[#FFFFFF] hover:bg-[#303030] flex items-center gap-1.5 transition-colors cursor-pointer"
+                            title="Edit"
+                            aria-label={`Edit ${vc.fullName}`}
+                            className="h-7 w-7 rounded-lg bg-[#242424] border border-[#303030] text-[#FFFFFF] hover:bg-[#303030] flex items-center justify-center transition-colors cursor-pointer"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
-                            <span>Edit</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteCharacter(vc)}
                             aria-label={`Delete ${vc.fullName}`}
-                            className="h-8 w-8 rounded-lg bg-[#242424] border border-[#303030] text-[#E5484D] hover:bg-[#E5484D]/15 flex items-center justify-center transition-colors cursor-pointer"
+                            className="h-7 w-7 rounded-lg bg-[#242424] border border-[#303030] text-[#E5484D] hover:bg-[#E5484D]/15 flex items-center justify-center transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -729,19 +846,19 @@ export function AdminPage() {
           )}
 
           {tab === 'users' && (
-            <section className="space-y-4">
-              <div className="flex flex-col sm:flex-row gap-3">
+            <section className="space-y-3">
+              <div className="flex flex-col sm:flex-row gap-2.5">
                 <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-[#999999] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <Search className="w-4 h-4 text-[#999999] absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search by name, username, phone, or email..."
-                    className="w-full h-11 rounded-xl bg-[#202020] border border-[#303030] pl-10 pr-4 text-sm text-[#FFFFFF] placeholder:text-[#999999]/60 focus:border-[#FFFFFF]/50 focus:outline-none"
+                    placeholder="Search users..."
+                    className="w-full h-10 rounded-xl bg-[#202020] border border-[#303030] pl-9 pr-3 text-sm text-[#FFFFFF] placeholder:text-[#999999]/60 focus:border-[#FFFFFF]/50 focus:outline-none"
                   />
                 </div>
-                <div className="flex items-center gap-1.5 bg-[#202020] border border-[#303030] rounded-xl p-1 shrink-0 overflow-x-auto">
+                <div className="flex items-center gap-1 bg-[#202020] border border-[#303030] rounded-xl p-1 shrink-0 overflow-x-auto">
                   {(
                     [
                       { id: 'all', label: 'All' },
@@ -754,7 +871,7 @@ export function AdminPage() {
                       key={opt.id}
                       type="button"
                       onClick={() => setUserTypeFilter(opt.id)}
-                      className={`h-9 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      className={`h-8 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                         userTypeFilter === opt.id
                           ? 'bg-[#FFFFFF] text-[#181818]'
                           : 'text-[#999999] hover:text-[#FFFFFF]'
@@ -769,11 +886,11 @@ export function AdminPage() {
               <div className="rounded-2xl bg-[#202020] border border-[#303030] divide-y divide-[#303030] overflow-hidden">
                 {loading && users.length === 0 ? (
                   <div className="p-8 text-center text-sm text-[#999999]">
-                    Loading users...
+                    Loading...
                   </div>
                 ) : users.length === 0 ? (
                   <div className="p-8 text-center text-sm text-[#999999]">
-                    No users found.
+                    Empty
                   </div>
                 ) : (
                   users.map((item) => {
@@ -782,7 +899,7 @@ export function AdminPage() {
                     return (
                       <div
                         key={item.id}
-                        className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                        className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                       >
                         <div className="flex items-center gap-3 min-w-0">
                           <UserAvatar
@@ -793,23 +910,21 @@ export function AdminPage() {
                           />
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
-                              <p className="text-sm font-semibold text-[#FFFFFF] truncate">
+                              <p className="text-sm font-medium text-[#FFFFFF] truncate">
                                 {item.fullName}
                               </p>
                               {isAdmin && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#22C55E]/15 border border-[#22C55E]/40 text-[11px] font-semibold text-[#22C55E]">
-                                  <ShieldCheck className="w-3 h-3" />
+                                <span className="text-[11px] font-medium text-[#22C55E]">
                                   Admin
                                 </span>
                               )}
                               {item.isVirtualCharacter && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#242424] border border-[#303030] text-[11px] text-[#999999]">
-                                  <Sparkles className="w-3 h-3" />
+                                <span className="text-[11px] text-[#999999]">
                                   Character
                                 </span>
                               )}
                               {isSelf && (
-                                <span className="text-[11px] text-[#999999]">(You)</span>
+                                <span className="text-[11px] text-[#999999]">You</span>
                               )}
                             </div>
                             <p className="text-xs text-[#999999] truncate">
@@ -821,7 +936,7 @@ export function AdminPage() {
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
                           {!isSelf && (
                             <button
                               type="button"
@@ -830,7 +945,7 @@ export function AdminPage() {
                               className="h-8 px-3 rounded-lg bg-[#FFFFFF] text-[#181818] text-xs font-semibold hover:bg-[#E8E8E8] flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
                             >
                               <LogIn className="w-3.5 h-3.5" />
-                              <span>Enter Account</span>
+                              <span>Enter</span>
                             </button>
                           )}
 
@@ -852,7 +967,7 @@ export function AdminPage() {
                             ) : (
                               <>
                                 <XCircle className="w-3.5 h-3.5" />
-                                <span>Unverified</span>
+                                <span>Verify</span>
                               </>
                             )}
                           </button>
@@ -864,7 +979,7 @@ export function AdminPage() {
                               onClick={() => void handleToggleRole(item)}
                               className="h-8 px-3 rounded-lg text-xs font-medium bg-[#242424] border border-[#303030] text-[#FFFFFF] hover:bg-[#303030] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                             >
-                              {isAdmin ? 'Demote to User' : 'Make Admin'}
+                              {isAdmin ? 'Demote' : 'Admin'}
                             </button>
                           )}
 
@@ -889,201 +1004,322 @@ export function AdminPage() {
           )}
 
           {tab === 'communities' && (
-            <section className="rounded-2xl bg-[#202020] border border-[#303030] divide-y divide-[#303030] overflow-hidden">
-              {communities.length === 0 ? (
-                <div className="p-8 text-center text-sm text-[#999999]">
-                  No communities created yet.
+            <section className="space-y-3">
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-[#999999] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={spaceSearchQuery}
+                    onChange={(e) => setSpaceSearchQuery(e.target.value)}
+                    placeholder="Search..."
+                    className="w-full h-10 rounded-xl bg-[#202020] border border-[#303030] pl-9 pr-3 text-sm text-[#FFFFFF] placeholder:text-[#999999]/60 focus:border-[#FFFFFF]/50 focus:outline-none"
+                  />
                 </div>
-              ) : (
-                communities.map((comm) => (
-                  <div
-                    key={comm.id}
-                    className="p-4 flex items-center justify-between gap-4"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <p className="text-sm font-semibold text-[#FFFFFF] truncate">
-                          {comm.name}
-                        </p>
-                        <span className="px-2 py-0.5 rounded-md bg-[#242424] border border-[#303030] text-[11px] text-[#999999] capitalize">
-                          {comm.privacy}
-                        </span>
-                      </div>
-                      <p className="text-xs text-[#999999] mt-0.5 truncate">
-                        {comm.memberCount} members
-                        {comm.owner ? ` · Owner: @${comm.owner.username}` : ''}
-                      </p>
-                    </div>
+                <div className="flex items-center gap-1 bg-[#202020] border border-[#303030] rounded-xl p-1 shrink-0">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'communities', label: 'Communities' },
+                      { id: 'groups', label: 'Groups' },
+                    ] as const
+                  ).map((opt) => (
                     <button
+                      key={opt.id}
                       type="button"
-                      disabled={busyId === comm.id}
-                      onClick={() => setConfirmDeleteCommunity(comm)}
-                      className="h-8 px-3 rounded-lg bg-[#242424] border border-[#303030] text-xs font-medium text-[#E5484D] hover:bg-[#E5484D]/15 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
+                      onClick={() => setSpaceFilter(opt.id)}
+                      className={`h-8 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        spaceFilter === opt.id
+                          ? 'bg-[#FFFFFF] text-[#181818]'
+                          : 'text-[#999999] hover:text-[#FFFFFF]'
+                      }`}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Delete</span>
+                      {opt.label}
                     </button>
-                  </div>
-                ))
-              )}
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-2xl bg-[#202020] border border-[#303030] divide-y divide-[#303030] overflow-hidden">
+                {loading && allSpaces.length === 0 ? (
+                  <div className="p-8 text-center text-sm text-[#999999]">Loading...</div>
+                ) : visibleSpaces.length === 0 ? (
+                  <div className="p-8 text-center text-sm text-[#999999]">Empty</div>
+                ) : (
+                  visibleSpaces.map((comm) => {
+                    const isGroup = comm.type === 'group';
+                    return (
+                      <div
+                        key={`${comm.type}-${comm.id}`}
+                        className="px-4 py-3 flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <UserAvatar
+                            src={comm.image || ''}
+                            name={comm.name}
+                            size="md"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-[#FFFFFF] truncate">
+                              {comm.name}
+                            </p>
+                            <p className="text-xs text-[#999999] truncate tabular-nums">
+                              {isGroup ? 'Group' : 'Community'} · {comm.memberCount} members ·{' '}
+                              {comm.messageCount ?? 0} msgs
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setInspectSpace(comm)}
+                            className="h-8 px-3 rounded-lg bg-[#FFFFFF] text-[#181818] text-xs font-semibold hover:bg-[#E8E8E8] flex items-center gap-1 transition-colors cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>View</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === comm.id}
+                            onClick={() => setConfirmDeleteCommunity(comm)}
+                            aria-label={`Delete ${comm.name}`}
+                            className="h-8 w-8 rounded-lg bg-[#242424] border border-[#303030] text-[#E5484D] hover:bg-[#E5484D]/15 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             </section>
           )}
         </div>
       </div>
 
-      {/* Create / Edit Virtual Character Modal */}
+      {/* Create / Edit Character Modal */}
       <Modal
         open={charModalOpen}
         onClose={() => setCharModalOpen(false)}
-        title={editingChar ? `Edit ${editingChar.fullName}` : 'Create Virtual Character'}
+        title={editingChar ? `Edit ${editingChar.fullName}` : 'New Character'}
       >
-        <form onSubmit={handleSaveCharacter} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <form onSubmit={handleSaveCharacter} className="space-y-3.5 max-h-[75vh] overflow-y-auto pr-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
-              <label className="block text-xs font-medium text-[#999999] mb-1.5">
-                Name *
-              </label>
+              <label className="block text-[11px] text-[#999999] mb-1">Name</label>
               <input
                 type="text"
                 required
                 value={charName}
                 onChange={(e) => setCharName(e.target.value)}
-                placeholder="e.g. Riya Hasan"
-                className="w-full h-10 rounded-xl bg-[#242424] border border-[#303030] px-3 text-sm text-[#FFFFFF] placeholder:text-[#999999]/60 focus:border-[#FFFFFF]/50 focus:outline-none"
+                placeholder="Riya Hasan"
+                className="w-full h-9 rounded-lg bg-[#242424] border border-[#303030] px-3 text-sm text-[#FFFFFF] placeholder:text-[#999999]/50 focus:border-[#FFFFFF]/50 focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#999999] mb-1.5">
-                Username (optional)
-              </label>
+              <label className="block text-[11px] text-[#999999] mb-1">Username</label>
               <input
                 type="text"
                 value={charUsername}
                 onChange={(e) => setCharUsername(e.target.value.toLowerCase())}
-                placeholder="auto-generated if blank"
-                className="w-full h-10 rounded-xl bg-[#242424] border border-[#303030] px-3 text-sm text-[#FFFFFF] placeholder:text-[#999999]/60 focus:border-[#FFFFFF]/50 focus:outline-none"
+                placeholder="auto"
+                className="w-full h-9 rounded-lg bg-[#242424] border border-[#303030] px-3 text-sm text-[#FFFFFF] placeholder:text-[#999999]/50 focus:border-[#FFFFFF]/50 focus:outline-none"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#999999] mb-1.5">
-              Bio (visible on profile)
-            </label>
+            <label className="block text-[11px] text-[#999999] mb-1">Bio</label>
             <input
               type="text"
               maxLength={200}
               value={charBio}
               onChange={(e) => setCharBio(e.target.value)}
-              placeholder="Coffee lover, music addict, Dhaka"
-              className="w-full h-10 rounded-xl bg-[#242424] border border-[#303030] px-3 text-sm text-[#FFFFFF] placeholder:text-[#999999]/60 focus:border-[#FFFFFF]/50 focus:outline-none"
+              placeholder="Dhaka · Music"
+              className="w-full h-9 rounded-lg bg-[#242424] border border-[#303030] px-3 text-sm text-[#FFFFFF] placeholder:text-[#999999]/50 focus:border-[#FFFFFF]/50 focus:outline-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#999999] mb-1.5">
-              Personality &amp; Behavior *
-            </label>
+            <label className="block text-[11px] text-[#999999] mb-1">Personality</label>
             <textarea
               required
-              rows={4}
+              rows={3}
               value={charPersonality}
               onChange={(e) => setCharPersonality(e.target.value)}
-              placeholder="Describe how this person talks, their hobbies, mood, language style (e.g. Banglish/English), and how they build friendships..."
-              className="w-full rounded-xl bg-[#242424] border border-[#303030] p-3 text-sm text-[#FFFFFF] placeholder:text-[#999999]/60 focus:border-[#FFFFFF]/50 focus:outline-none resize-none"
+              placeholder="Tone, hobbies, style..."
+              className="w-full rounded-lg bg-[#242424] border border-[#303030] p-2.5 text-sm text-[#FFFFFF] placeholder:text-[#999999]/50 focus:border-[#FFFFFF]/50 focus:outline-none resize-none"
             />
-            <p className="text-[11px] text-[#999999] mt-1">
-              They will always talk like a real person and never admit to being AI.
-            </p>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#999999] mb-1.5">
-              Gemini API Key{' '}
-              {editingChar?.hasApiKey
-                ? `(Saved: ${editingChar.apiKeyMasked} — leave blank to keep)`
-                : '(Optional if server key is set)'}
+            <label className="block text-[11px] text-[#999999] mb-1">
+              API Key {editingChar?.hasApiKey ? `(${editingChar.apiKeyMasked})` : '(optional)'}
             </label>
             <div className="relative">
               <input
                 type={showCharApiKey ? 'text' : 'password'}
                 value={charApiKey}
                 onChange={(e) => setCharApiKey(e.target.value)}
-                placeholder={
-                  editingChar?.hasApiKey
-                    ? 'Enter new API key to replace...'
-                    : 'AIza...'
-                }
+                placeholder="AIza..."
                 autoComplete="off"
-                className="w-full h-10 rounded-xl bg-[#242424] border border-[#303030] pl-3 pr-10 text-sm font-mono text-[#FFFFFF] placeholder:text-[#999999]/60 focus:border-[#FFFFFF]/50 focus:outline-none"
+                className="w-full h-9 rounded-lg bg-[#242424] border border-[#303030] pl-3 pr-9 text-sm font-mono text-[#FFFFFF] placeholder:text-[#999999]/50 focus:border-[#FFFFFF]/50 focus:outline-none"
               />
               <button
                 type="button"
                 onClick={() => setShowCharApiKey((s) => !s)}
-                aria-label={showCharApiKey ? 'Hide API key' : 'Show API key'}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-[#999999] hover:text-[#FFFFFF] cursor-pointer"
+                aria-label={showCharApiKey ? 'Hide key' : 'Show key'}
+                className="absolute right-1 top-1/2 -translate-y-1/2 w-7 h-7 rounded-md flex items-center justify-center text-[#999999] hover:text-[#FFFFFF] cursor-pointer"
               >
                 {showCharApiKey ? (
-                  <EyeOff className="w-4 h-4" />
+                  <EyeOff className="w-3.5 h-3.5" />
                 ) : (
-                  <Eye className="w-4 h-4" />
+                  <Eye className="w-3.5 h-3.5" />
                 )}
               </button>
             </div>
           </div>
 
-          <label className="flex items-center justify-between rounded-xl bg-[#242424] border border-[#303030] px-3.5 py-2.5 cursor-pointer">
+          <div className="grid grid-cols-2 gap-2.5 pt-1">
             <div>
-              <p className="text-xs font-medium text-[#FFFFFF]">
-                Auto-engage in groups &amp; communities
-              </p>
-              <p className="text-[11px] text-[#999999]">
-                Naturally join conversations even without direct @mentions
-              </p>
+              <label className="block text-[11px] text-[#999999] mb-1">Timezone</label>
+              <select
+                value={charTimezoneOffset}
+                onChange={(e) => setCharTimezoneOffset(Number(e.target.value))}
+                className="w-full h-9 rounded-lg bg-[#242424] border border-[#303030] px-2 text-xs text-[#FFFFFF] focus:border-[#FFFFFF]/50 focus:outline-none"
+              >
+                {TIMEZONE_PRESETS.map((tz) => (
+                  <option key={tz.value} value={tz.value}>
+                    {tz.label}
+                  </option>
+                ))}
+              </select>
             </div>
-            <input
-              type="checkbox"
-              checked={charAutoEngage}
-              onChange={(e) => setCharAutoEngage(e.target.checked)}
-              className="w-4 h-4 accent-[#22C55E]"
-            />
-          </label>
-
-          <label className="flex items-center justify-between rounded-xl bg-[#242424] border border-[#303030] px-3.5 py-2.5 cursor-pointer">
             <div>
-              <p className="text-xs font-medium text-[#FFFFFF]">
-                Daily busy &amp; sleep schedule
-              </p>
-              <p className="text-[11px] text-[#999999]">
-                Step away during work or late-night sleep hours when not in an active chat
-              </p>
+              <label className="block text-[11px] text-[#999999] mb-1">Language</label>
+              <select
+                value={charLanguage}
+                onChange={(e) =>
+                  setCharLanguage(e.target.value as VirtualCharacterLanguage)
+                }
+                className="w-full h-9 rounded-lg bg-[#242424] border border-[#303030] px-2 text-xs text-[#FFFFFF] focus:border-[#FFFFFF]/50 focus:outline-none"
+              >
+                <option value="auto">Auto</option>
+                <option value="banglish">Banglish</option>
+                <option value="bangla">Bangla</option>
+                <option value="english">English</option>
+              </select>
             </div>
-            <input
-              type="checkbox"
-              checked={charRealisticSchedule}
-              onChange={(e) => setCharRealisticSchedule(e.target.checked)}
-              className="w-4 h-4 accent-[#22C55E]"
-            />
-          </label>
+            <div>
+              <label className="block text-[11px] text-[#999999] mb-1">Pace</label>
+              <select
+                value={charReplyPace}
+                onChange={(e) =>
+                  setCharReplyPace(e.target.value as VirtualCharacterReplyPace)
+                }
+                className="w-full h-9 rounded-lg bg-[#242424] border border-[#303030] px-2 text-xs text-[#FFFFFF] focus:border-[#FFFFFF]/50 focus:outline-none"
+              >
+                <option value="instant">Instant</option>
+                <option value="natural">Natural</option>
+                <option value="slow">Slow</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#999999] mb-1">
+                Daily Limit (0=∞)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={500}
+                value={charDailyLimit}
+                onChange={(e) => setCharDailyLimit(Number(e.target.value) || 0)}
+                className="w-full h-9 rounded-lg bg-[#242424] border border-[#303030] px-2.5 text-xs text-[#FFFFFF] tabular-nums focus:border-[#FFFFFF]/50 focus:outline-none"
+              />
+            </div>
+          </div>
 
-          {editingChar && (
-            <label className="flex items-center justify-between rounded-xl bg-[#242424] border border-[#303030] px-3.5 py-2.5 cursor-pointer">
-              <div>
-                <p className="text-xs font-medium text-[#FFFFFF]">Account Active</p>
-                <p className="text-[11px] text-[#999999]">
-                  Enable automatic human-like replies
-                </p>
-              </div>
+          <div>
+            <label className="block text-[11px] text-[#999999] mb-1">Rules</label>
+            <textarea
+              rows={2}
+              maxLength={600}
+              value={charCustomRules}
+              onChange={(e) => setCharCustomRules(e.target.value)}
+              placeholder="Optional boundaries..."
+              className="w-full rounded-lg bg-[#242424] border border-[#303030] p-2 text-xs text-[#FFFFFF] placeholder:text-[#999999]/50 focus:border-[#FFFFFF]/50 focus:outline-none resize-none"
+            />
+          </div>
+
+          <div className="divide-y divide-[#303030] rounded-xl bg-[#242424] border border-[#303030]">
+            <label className="flex items-center justify-between px-3 py-2.5 cursor-pointer">
+              <span className="text-xs text-[#FFFFFF]">Quiet hours</span>
               <input
                 type="checkbox"
-                checked={charIsActive}
-                onChange={(e) => setCharIsActive(e.target.checked)}
+                checked={charQuietEnabled}
+                onChange={(e) => setCharQuietEnabled(e.target.checked)}
                 className="w-4 h-4 accent-[#22C55E]"
               />
             </label>
-          )}
+            {charQuietEnabled && (
+              <div className="grid grid-cols-2 gap-2 p-2.5 bg-[#181818]">
+                <input
+                  type="time"
+                  value={charQuietStart}
+                  onChange={(e) => setCharQuietStart(e.target.value)}
+                  className="h-8 rounded-lg bg-[#242424] border border-[#303030] px-2 text-xs text-[#FFFFFF] focus:outline-none"
+                />
+                <input
+                  type="time"
+                  value={charQuietEnd}
+                  onChange={(e) => setCharQuietEnd(e.target.value)}
+                  className="h-8 rounded-lg bg-[#242424] border border-[#303030] px-2 text-xs text-[#FFFFFF] focus:outline-none"
+                />
+              </div>
+            )}
+            <label className="flex items-center justify-between px-3 py-2.5 cursor-pointer">
+              <span className="text-xs text-[#FFFFFF]">Group auto-engage</span>
+              <input
+                type="checkbox"
+                checked={charAutoEngage}
+                onChange={(e) => setCharAutoEngage(e.target.checked)}
+                className="w-4 h-4 accent-[#22C55E]"
+              />
+            </label>
+            <label className="flex items-center justify-between px-3 py-2.5 cursor-pointer">
+              <span className="text-xs text-[#FFFFFF]">Proactive check-ins</span>
+              <input
+                type="checkbox"
+                checked={charAllowProactive}
+                onChange={(e) => setCharAllowProactive(e.target.checked)}
+                className="w-4 h-4 accent-[#22C55E]"
+              />
+            </label>
+            <label className="flex items-center justify-between px-3 py-2.5 cursor-pointer">
+              <span className="text-xs text-[#FFFFFF]">Daily schedule</span>
+              <input
+                type="checkbox"
+                checked={charRealisticSchedule}
+                onChange={(e) => setCharRealisticSchedule(e.target.checked)}
+                className="w-4 h-4 accent-[#22C55E]"
+              />
+            </label>
+            {editingChar && (
+              <label className="flex items-center justify-between px-3 py-2.5 cursor-pointer">
+                <span className="text-xs text-[#FFFFFF]">Active</span>
+                <input
+                  type="checkbox"
+                  checked={charIsActive}
+                  onChange={(e) => setCharIsActive(e.target.checked)}
+                  className="w-4 h-4 accent-[#22C55E]"
+                />
+              </label>
+            )}
+          </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2">
+          <div className="flex items-center justify-end gap-2 pt-1">
             <PrimaryButton
               type="button"
               variant="secondary"
@@ -1092,103 +1328,88 @@ export function AdminPage() {
               Cancel
             </PrimaryButton>
             <PrimaryButton type="submit" loading={savingChar}>
-              {editingChar ? 'Save Changes' : 'Create Character'}
+              {editingChar ? 'Save' : 'Create'}
             </PrimaryButton>
           </div>
         </form>
       </Modal>
 
-      {/* Build New Connection Modal */}
+      {/* Connect Modal */}
       <Modal
         open={connectChar !== null}
         onClose={() => setConnectChar(null)}
         title={`Connect ${connectChar?.fullName || ''}`}
       >
-        <form onSubmit={handleBuildConnection} className="space-y-4">
+        <form onSubmit={handleBuildConnection} className="space-y-3.5">
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
               onClick={() => setConnectMode('user')}
-              className={`h-9 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+              className={`h-9 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                 connectMode === 'user'
                   ? 'bg-[#FFFFFF] text-[#181818] border-[#FFFFFF]'
                   : 'bg-[#242424] text-[#999999] border-[#303030]'
               }`}
             >
-              Message a User
+              User
             </button>
             <button
               type="button"
               onClick={() => setConnectMode('community')}
-              className={`h-9 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+              className={`h-9 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                 connectMode === 'community'
                   ? 'bg-[#FFFFFF] text-[#181818] border-[#FFFFFF]'
                   : 'bg-[#242424] text-[#999999] border-[#303030]'
               }`}
             >
-              Join a Community
+              Community
             </button>
           </div>
 
           {connectMode === 'user' ? (
             <>
-              <div>
-                <label className="block text-xs font-medium text-[#999999] mb-1.5">
-                  Select User
-                </label>
-                <select
-                  value={targetUserId}
-                  onChange={(e) => setTargetUserId(e.target.value)}
-                  className="w-full h-10 rounded-xl bg-[#242424] border border-[#303030] px-3 text-sm text-[#FFFFFF] focus:border-[#FFFFFF]/50 focus:outline-none"
-                >
-                  {connectableUsers.length === 0 ? (
-                    <option value="">No users available</option>
-                  ) : (
-                    connectableUsers.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.fullName} (@{u.username})
-                      </option>
-                    ))
-                  )}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#999999] mb-1.5">
-                  Opening Message (optional — auto-generated in character if blank)
-                </label>
-                <textarea
-                  rows={3}
-                  value={customStarter}
-                  onChange={(e) => setCustomStarter(e.target.value)}
-                  placeholder="Leave blank to let them say hi naturally in their own personality..."
-                  className="w-full rounded-xl bg-[#242424] border border-[#303030] p-3 text-sm text-[#FFFFFF] placeholder:text-[#999999]/60 focus:border-[#FFFFFF]/50 focus:outline-none resize-none"
-                />
-              </div>
-            </>
-          ) : (
-            <div>
-              <label className="block text-xs font-medium text-[#999999] mb-1.5">
-                Select Community
-              </label>
               <select
-                value={targetCommunityId}
-                onChange={(e) => setTargetCommunityId(e.target.value)}
-                className="w-full h-10 rounded-xl bg-[#242424] border border-[#303030] px-3 text-sm text-[#FFFFFF] focus:border-[#FFFFFF]/50 focus:outline-none"
+                value={targetUserId}
+                onChange={(e) => setTargetUserId(e.target.value)}
+                className="w-full h-10 rounded-lg bg-[#242424] border border-[#303030] px-3 text-sm text-[#FFFFFF] focus:border-[#FFFFFF]/50 focus:outline-none"
               >
-                {communities.length === 0 ? (
-                  <option value="">No communities available</option>
+                {connectableUsers.length === 0 ? (
+                  <option value="">No users</option>
                 ) : (
-                  communities.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({c.memberCount} members)
+                  connectableUsers.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.fullName} (@{u.username})
                     </option>
                   ))
                 )}
               </select>
-            </div>
+              <textarea
+                rows={2}
+                value={customStarter}
+                onChange={(e) => setCustomStarter(e.target.value)}
+                placeholder="Opening message (optional)"
+                className="w-full rounded-lg bg-[#242424] border border-[#303030] p-2.5 text-sm text-[#FFFFFF] placeholder:text-[#999999]/50 focus:border-[#FFFFFF]/50 focus:outline-none resize-none"
+              />
+            </>
+          ) : (
+            <select
+              value={targetCommunityId}
+              onChange={(e) => setTargetCommunityId(e.target.value)}
+              className="w-full h-10 rounded-lg bg-[#242424] border border-[#303030] px-3 text-sm text-[#FFFFFF] focus:border-[#FFFFFF]/50 focus:outline-none"
+            >
+              {communities.length === 0 ? (
+                <option value="">No communities</option>
+              ) : (
+                communities.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.memberCount})
+                  </option>
+                ))
+              )}
+            </select>
           )}
 
-          <div className="flex items-center justify-end gap-2 pt-2">
+          <div className="flex items-center justify-end gap-2 pt-1">
             <PrimaryButton
               type="button"
               variant="secondary"
@@ -1197,147 +1418,109 @@ export function AdminPage() {
               Cancel
             </PrimaryButton>
             <PrimaryButton type="submit" loading={connecting}>
-              {connectMode === 'user' ? 'Send Greeting' : 'Join Community'}
+              {connectMode === 'user' ? 'Send' : 'Join'}
             </PrimaryButton>
           </div>
         </form>
       </Modal>
 
-      {/* Mood & Memory Insights Modal */}
+      {/* Memory Modal */}
       <Modal
         open={insightsChar !== null}
         onClose={() => setInsightsChar(null)}
-        title={`${insightsChar?.fullName || 'Character'} — Mood & Memory`}
+        title={insightsChar?.fullName || 'Memory'}
       >
         {insightsLoading ? (
-          <div className="py-10 text-center text-sm text-[#999999]">
-            Loading daily mood and memories...
-          </div>
+          <div className="py-8 text-center text-sm text-[#999999]">Loading...</div>
         ) : (
-          <div className="space-y-5 max-h-[72vh] overflow-y-auto pr-1">
-            {/* Consistent Daily Mood & Mini-Life Arc */}
-            <div className="rounded-xl bg-[#242424] border border-[#303030] p-3.5 space-y-3">
+          <div className="space-y-4 max-h-[72vh] overflow-y-auto pr-1">
+            <div className="rounded-xl bg-[#242424] border border-[#303030] p-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Sun className="w-4 h-4 text-[#22C55E]" />
-                  <span className="text-xs font-semibold text-[#FFFFFF] uppercase tracking-wider">
-                    Today&apos;s Mood &amp; Mini-Life
+                  <Sun className="w-3.5 h-3.5 text-[#22C55E]" />
+                  <span className="text-xs font-medium text-[#FFFFFF]">
+                    {insightsData?.lifeState?.mood || 'Mood'}
                   </span>
+                  {insightsData?.lifeState?.localDateKey && (
+                    <span className="text-[11px] text-[#999999]">
+                      {insightsData.lifeState.localDateKey}
+                    </span>
+                  )}
                 </div>
                 <button
                   type="button"
                   disabled={refreshingLife}
                   onClick={() => void handleRefreshDailyLife()}
-                  className="h-7 px-2.5 rounded-lg bg-[#181818] border border-[#303030] text-[11px] font-medium text-[#FFFFFF] hover:bg-[#303030] flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                  aria-label="Refresh day"
+                  className="h-7 px-2 rounded-lg bg-[#181818] border border-[#303030] text-[11px] text-[#FFFFFF] hover:bg-[#303030] flex items-center gap-1 cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`w-3 h-3 ${refreshingLife ? 'animate-spin' : ''}`}
                   />
-                  <span>{refreshingLife ? 'Refreshing...' : 'Refresh Day'}</span>
+                  <span>Refresh</span>
                 </button>
               </div>
 
               {insightsData?.lifeState ? (
-                <div className="space-y-2.5">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="px-2 py-0.5 rounded-md bg-[#22C55E]/15 border border-[#22C55E]/40 text-xs font-semibold text-[#22C55E] capitalize">
-                      {insightsData.lifeState.mood}
-                    </span>
-                    <span className="text-xs text-[#999999]">
-                      {insightsData.lifeState.localDateKey}
-                    </span>
-                  </div>
-                  {insightsData.lifeState.moodReason && (
-                    <p className="text-xs text-[#FFFFFF]/90 leading-relaxed">
-                      {insightsData.lifeState.moodReason}
+                <div className="space-y-2">
+                  {insightsData.lifeState.currentActivity && (
+                    <p className="text-xs text-[#FFFFFF]/90">
+                      Now: {insightsData.lifeState.currentActivity}
                     </p>
                   )}
-                  <div className="rounded-lg bg-[#181818] border border-[#303030] p-2.5">
-                    <p className="text-[11px] font-medium text-[#999999] mb-0.5 capitalize">
-                      Right now ({insightsData.lifeState.lastUpdatedBlock.replace('_', ' ')}
-                      {insightsData.lifeState.currentActivityType
-                        ? ` · ${insightsData.lifeState.currentActivityType}`
-                        : ''}
-                      {insightsData.lifeState.currentAvailability
-                        ? ` · ${insightsData.lifeState.currentAvailability.replace('_', ' ')}`
-                        : ''}
-                      )
-                    </p>
-                    <p className="text-xs text-[#FFFFFF]">
-                      {insightsData.lifeState.currentActivity}
-                    </p>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
-                    <div className="rounded-lg bg-[#181818] border border-[#303030] p-2">
-                      <span className="text-[#999999] font-medium">Morning: </span>
-                      <span className="text-[#FFFFFF]/85">
-                        {insightsData.lifeState.dailyArc.morning}
-                      </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-[#999999]">
+                    <div className="rounded-lg bg-[#181818] px-2.5 py-1.5">
+                      <span className="text-[#FFFFFF]/80">AM: </span>
+                      {insightsData.lifeState.dailyArc.morning}
                     </div>
-                    <div className="rounded-lg bg-[#181818] border border-[#303030] p-2">
-                      <span className="text-[#999999] font-medium">Afternoon: </span>
-                      <span className="text-[#FFFFFF]/85">
-                        {insightsData.lifeState.dailyArc.afternoon}
-                      </span>
+                    <div className="rounded-lg bg-[#181818] px-2.5 py-1.5">
+                      <span className="text-[#FFFFFF]/80">PM: </span>
+                      {insightsData.lifeState.dailyArc.afternoon}
                     </div>
-                    <div className="rounded-lg bg-[#181818] border border-[#303030] p-2">
-                      <span className="text-[#999999] font-medium">Evening: </span>
-                      <span className="text-[#FFFFFF]/85">
-                        {insightsData.lifeState.dailyArc.evening}
-                      </span>
+                    <div className="rounded-lg bg-[#181818] px-2.5 py-1.5">
+                      <span className="text-[#FFFFFF]/80">Eve: </span>
+                      {insightsData.lifeState.dailyArc.evening}
                     </div>
-                    <div className="rounded-lg bg-[#181818] border border-[#303030] p-2">
-                      <span className="text-[#999999] font-medium">Late Night: </span>
-                      <span className="text-[#FFFFFF]/85">
-                        {insightsData.lifeState.dailyArc.lateNight}
-                      </span>
+                    <div className="rounded-lg bg-[#181818] px-2.5 py-1.5">
+                      <span className="text-[#FFFFFF]/80">Night: </span>
+                      {insightsData.lifeState.dailyArc.lateNight}
                     </div>
                   </div>
                 </div>
               ) : (
-                <p className="text-xs text-[#999999]">
-                  No daily state generated yet. Click Refresh Day to generate one.
-                </p>
+                <p className="text-xs text-[#999999]">No daily state yet.</p>
               )}
             </div>
 
-            {/* Personal Mini-Memories */}
-            <div className="space-y-2.5">
-              <div className="flex items-center gap-2">
-                <Brain className="w-4 h-4 text-[#FFFFFF]" />
-                <span className="text-xs font-semibold text-[#FFFFFF] uppercase tracking-wider">
-                  Personal Mini-Memories ({insightsData?.memories.length || 0})
-                </span>
-              </div>
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-[#999999]">
+                Memories ({insightsData?.memories.length || 0})
+              </p>
 
               {!insightsData?.memories.length ? (
                 <div className="rounded-xl bg-[#242424] border border-[#303030] p-4 text-center text-xs text-[#999999]">
-                  No personal memories saved yet. As users chat with{' '}
-                  {insightsChar?.fullName}, details like language style, nicknames, and life
-                  updates appear here automatically.
+                  Empty
                 </div>
               ) : (
-                <div className="space-y-2.5">
+                <div className="space-y-2">
                   {insightsData.memories.map((mem) => (
                     <div
                       key={mem.id}
                       className="rounded-xl bg-[#242424] border border-[#303030] p-3 space-y-2"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0">
                           <UserAvatar
                             src={mem.peerAvatar || undefined}
                             name={mem.peerFullName}
                             size="sm"
                           />
                           <div className="min-w-0">
-                            <p className="text-xs font-semibold text-[#FFFFFF] truncate">
-                              {mem.peerFullName}{' '}
-                              {mem.nickname ? `(${mem.nickname})` : ''}
+                            <p className="text-xs font-medium text-[#FFFFFF] truncate">
+                              {mem.peerFullName}
                             </p>
                             <p className="text-[11px] text-[#999999] truncate">
-                              @{mem.peerUsername || 'user'} · {mem.preferredLanguage} ·{' '}
-                              {mem.interactionCount} chats
+                              @{mem.peerUsername || 'user'} · {mem.preferredLanguage}
                             </p>
                           </div>
                         </div>
@@ -1345,29 +1528,17 @@ export function AdminPage() {
                           type="button"
                           disabled={clearingPeerId === mem.peerUserId}
                           onClick={() => void handleClearPeerMemory(mem.peerUserId)}
-                          className="h-7 px-2.5 rounded-lg bg-[#181818] border border-[#303030] text-[11px] text-[#E5484D] hover:bg-[#E5484D]/15 transition-colors cursor-pointer disabled:opacity-50"
+                          className="h-7 px-2 rounded-lg text-[11px] text-[#E5484D] hover:bg-[#E5484D]/15 cursor-pointer disabled:opacity-50"
                         >
-                          {clearingPeerId === mem.peerUserId ? 'Clearing...' : 'Clear'}
+                          Clear
                         </button>
                       </div>
 
-                      {mem.vibeNote && (
-                        <p className="text-[11px] text-[#FFFFFF]/80 italic">
-                          Vibe: {mem.vibeNote}
-                        </p>
-                      )}
-
                       {mem.facts.length > 0 && (
-                        <ul className="space-y-1 pt-0.5">
+                        <ul className="space-y-1 text-xs text-[#FFFFFF]/85">
                           {mem.facts.map((item, idx) => (
-                            <li
-                              key={`${mem.id}-${idx}`}
-                              className="text-xs text-[#FFFFFF]/90 flex items-start gap-2"
-                            >
-                              <span className="px-1.5 py-0.5 rounded bg-[#181818] border border-[#303030] text-[10px] text-[#999999] shrink-0 uppercase">
-                                {item.category}
-                              </span>
-                              <span className="leading-snug">{item.fact}</span>
+                            <li key={`${mem.id}-${idx}`} className="leading-snug">
+                              · {item.fact}
                             </li>
                           ))}
                         </ul>
@@ -1385,15 +1556,12 @@ export function AdminPage() {
       <Modal
         open={confirmDeleteCharacter !== null}
         onClose={() => setConfirmDeleteCharacter(null)}
-        title="Delete Virtual Character"
+        title="Delete Character"
       >
         <div className="space-y-4">
-          <p className="text-sm text-[#999999] leading-relaxed">
+          <p className="text-sm text-[#999999]">
             Delete{' '}
-            <span className="text-[#FFFFFF] font-medium">
-              {confirmDeleteCharacter?.fullName}
-            </span>{' '}
-            (@{confirmDeleteCharacter?.username})?
+            <span className="text-[#FFFFFF]">{confirmDeleteCharacter?.fullName}</span>?
           </p>
           <div className="flex items-center justify-end gap-2">
             <PrimaryButton
@@ -1407,7 +1575,7 @@ export function AdminPage() {
               onClick={() => void handleConfirmDeleteCharacter()}
               className="bg-[#E5484D] text-[#FFFFFF] hover:bg-[#d13b40]"
             >
-              Delete Character
+              Delete
             </PrimaryButton>
           </div>
         </div>
@@ -1416,15 +1584,12 @@ export function AdminPage() {
       <Modal
         open={confirmDeleteUser !== null}
         onClose={() => setConfirmDeleteUser(null)}
-        title="Delete User Account"
+        title="Delete User"
       >
         <div className="space-y-4">
-          <p className="text-sm text-[#999999] leading-relaxed">
+          <p className="text-sm text-[#999999]">
             Delete{' '}
-            <span className="text-[#FFFFFF] font-medium">
-              {confirmDeleteUser?.fullName}
-            </span>{' '}
-            (@{confirmDeleteUser?.username})? This removes their account permanently.
+            <span className="text-[#FFFFFF]">{confirmDeleteUser?.fullName}</span>?
           </p>
           <div className="flex items-center justify-end gap-2">
             <PrimaryButton
@@ -1438,7 +1603,7 @@ export function AdminPage() {
               onClick={() => void handleConfirmDeleteUser()}
               className="bg-[#E5484D] text-[#FFFFFF] hover:bg-[#d13b40]"
             >
-              Delete User
+              Delete
             </PrimaryButton>
           </div>
         </div>
@@ -1447,15 +1612,12 @@ export function AdminPage() {
       <Modal
         open={confirmDeleteCommunity !== null}
         onClose={() => setConfirmDeleteCommunity(null)}
-        title="Delete Community"
+        title={confirmDeleteCommunity?.type === 'group' ? 'Delete Group' : 'Delete Community'}
       >
         <div className="space-y-4">
-          <p className="text-sm text-[#999999] leading-relaxed">
-            Delete community{' '}
-            <span className="text-[#FFFFFF] font-medium">
-              {confirmDeleteCommunity?.name}
-            </span>
-            ? All its messages and membership records will be removed.
+          <p className="text-sm text-[#999999]">
+            Delete{' '}
+            <span className="text-[#FFFFFF]">{confirmDeleteCommunity?.name}</span>?
           </p>
           <div className="flex items-center justify-end gap-2">
             <PrimaryButton
@@ -1469,11 +1631,136 @@ export function AdminPage() {
               onClick={() => void handleConfirmDeleteCommunity()}
               className="bg-[#E5484D] text-[#FFFFFF] hover:bg-[#d13b40]"
             >
-              Delete Community
+              Delete
             </PrimaryButton>
           </div>
         </div>
       </Modal>
+
+      {/* Blocklist Modal */}
+      <Modal
+        open={blocklistChar !== null}
+        onClose={() => setBlocklistChar(null)}
+        title={`${blocklistChar?.fullName || ''} Blocklist`}
+      >
+        {blocklistChar && (() => {
+          const blockedSet = new Set(blocklistChar.blockedUserIds || []);
+          const q = blockSearchQuery.trim().toLowerCase();
+          const candidatePool = regularUsers.filter((u) => u.id !== blocklistChar.id);
+          const filteredUsers = q
+            ? candidatePool.filter(
+                (u) =>
+                  u.fullName.toLowerCase().includes(q) ||
+                  u.username.toLowerCase().includes(q) ||
+                  (u.phone || '').toLowerCase().includes(q)
+              )
+            : candidatePool;
+          const blockedList = filteredUsers.filter((u) => blockedSet.has(u.id));
+          const allowedList = filteredUsers.filter((u) => !blockedSet.has(u.id));
+
+          return (
+            <div className="space-y-3 max-h-[70vh] flex flex-col">
+              <div className="relative">
+                <Search className="w-4 h-4 text-[#999999] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={blockSearchQuery}
+                  onChange={(e) => setBlockSearchQuery(e.target.value)}
+                  placeholder="Search users..."
+                  className="w-full h-9 rounded-lg bg-[#242424] border border-[#303030] pl-9 pr-3 text-sm text-[#FFFFFF] placeholder:text-[#999999]/50 focus:border-[#FFFFFF]/50 focus:outline-none"
+                />
+              </div>
+
+              <div className="overflow-y-auto space-y-3 pr-1">
+                {blockedList.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] text-[#E5484D]">
+                      Blocked ({blockedList.length})
+                    </p>
+                    <div className="rounded-xl bg-[#181818] border border-[#303030] divide-y divide-[#303030]">
+                      {blockedList.map((u) => (
+                        <div
+                          key={u.id}
+                          className="p-2.5 flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <UserAvatar src={u.avatar} name={u.fullName} size="sm" />
+                            <div className="min-w-0">
+                              <p className="text-xs font-medium text-[#FFFFFF] truncate">
+                                {u.fullName}
+                              </p>
+                              <p className="text-[11px] text-[#999999] truncate">
+                                @{u.username}
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={blockBusyUserId === u.id}
+                            onClick={() => void handleUnblockUserForCharacter(u.id)}
+                            className="h-7 px-2.5 rounded-lg bg-[#242424] border border-[#303030] text-[11px] text-[#22C55E] cursor-pointer disabled:opacity-50"
+                          >
+                            Unblock
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <p className="text-[11px] text-[#999999]">
+                    Users ({allowedList.length})
+                  </p>
+                  {allowedList.length === 0 ? (
+                    <div className="rounded-xl bg-[#181818] border border-[#303030] p-4 text-center text-xs text-[#999999]">
+                      Empty
+                    </div>
+                  ) : (
+                    <div className="rounded-xl bg-[#181818] border border-[#303030] divide-y divide-[#303030]">
+                      {allowedList.slice(0, 50).map((u) => (
+                        <div
+                          key={u.id}
+                          className="p-2.5 flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <UserAvatar src={u.avatar} name={u.fullName} size="sm" />
+                            <div className="min-w-0">
+                              <p className="text-xs font-medium text-[#FFFFFF] truncate">
+                                {u.fullName}
+                              </p>
+                              <p className="text-[11px] text-[#999999] truncate">
+                                @{u.username}
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={blockBusyUserId === u.id}
+                            onClick={() => void handleBlockUserForCharacter(u.id)}
+                            className="h-7 px-2.5 rounded-lg bg-[#E5484D]/15 border border-[#E5484D]/35 text-[11px] text-[#E5484D] hover:bg-[#E5484D]/25 cursor-pointer disabled:opacity-50"
+                          >
+                            Block
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
+
+      <AdminSpaceInspectorModal
+        space={inspectSpace}
+        currentUserId={currentUser.id}
+        onClose={() => setInspectSpace(null)}
+        onEnterAccount={handleInspectorEnterMember}
+        busyUserId={busyId}
+        onError={(msg) => showToast(msg, 'error')}
+      />
     </div>
   );
 }

@@ -64,10 +64,22 @@ export function usePaginatedConversationMessages({
 }: UsePaginatedConversationMessagesOptions) {
   const qc = useQueryClient();
 
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [hasMore, setHasMore] = useState(false);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [hasNewerMessages, setHasNewerMessages] = useState(false);
+  const readMemCache = useCallback((): ThreadMessagesCacheData | undefined => {
+    if (!userId || !conversationId || highlightId) return undefined;
+    return qc.getQueryData<ThreadMessagesCacheData>(
+      queryKeys.messages(userId, conversationId)
+    );
+  }, [qc, userId, conversationId, highlightId]);
+
+  const initialCache = readMemCache();
+  const [messages, setMessages] = useState<Message[]>(() => initialCache?.messages ?? []);
+  const [hasMore, setHasMore] = useState<boolean>(() => Boolean(initialCache?.hasMore));
+  const [nextCursor, setNextCursor] = useState<string | null>(
+    () => initialCache?.nextCursor ?? null
+  );
+  const [hasNewerMessages, setHasNewerMessages] = useState<boolean>(() =>
+    Boolean(initialCache?.hasNewer)
+  );
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [unseenNewCount, setUnseenNewCount] = useState(0);
 
@@ -96,19 +108,23 @@ export function usePaginatedConversationMessages({
     hasMoreRef.current = hasMore;
   }, [hasMore]);
 
-  // Reset scroll & pagination state cleanly whenever conversation changes
+  // Reset scroll & pagination state cleanly whenever conversation changes, preserving warm cache synchronously
+  const prevConvIdRef = useRef(conversationId);
   useEffect(() => {
+    if (prevConvIdRef.current === conversationId) return;
+    prevConvIdRef.current = conversationId;
     initialScrollSettledRef.current = false;
     loadingOlderLockRef.current = false;
     pendingAnchorRef.current = null;
     postPrependCompRef.current = null;
     isNearBottomRef.current = true;
-    setMessages([]);
+    const warm = readMemCache();
+    setMessages(warm?.messages ?? []);
     setUnseenNewCount(0);
-    setNextCursor(null);
-    setHasMore(false);
-    setHasNewerMessages(false);
-  }, [conversationId]);
+    setNextCursor(warm?.nextCursor ?? null);
+    setHasMore(Boolean(warm?.hasMore));
+    setHasNewerMessages(Boolean(warm?.hasNewer));
+  }, [conversationId, readMemCache]);
 
   const checkIsNearBottom = useCallback(() => {
     const el = scrollContainerRef.current;
@@ -275,18 +291,7 @@ export function usePaginatedConversationMessages({
         setNextCursor(memMsgs.nextCursor ?? null);
         setHasNewerMessages(Boolean(memMsgs.hasNewer));
 
-        const pendingRecs = await getPendingOutgoingMessages(userId, conversationId);
-        const pendingUi = hydratePendingMessagesForUi(pendingRecs);
-        let finalMsgs = memMsgs.messages;
-        if (pendingUi.length > 0) {
-          finalMsgs = [...memMsgs.messages];
-          for (const p of pendingUi) {
-            finalMsgs = reconcileIncomingMessage(finalMsgs, p);
-          }
-          setMessages(finalMsgs);
-        }
-
-        const hydratedIds = new Set(finalMsgs.map((m) => m.id));
+        const hydratedIds = new Set(memMsgs.messages.map((m) => m.id));
         const withinStaleWindow =
           memMsgs.fetchedAt > 0 &&
           Date.now() - memMsgs.fetchedAt < CACHE_TIMES.messages.staleTime;
@@ -295,8 +300,21 @@ export function usePaginatedConversationMessages({
         const isOffline =
           typeof navigator !== 'undefined' && navigator.onLine === false;
 
+        // Reconcile pending offline messages in the background without blocking first paint or fetch
+        void getPendingOutgoingMessages(userId, conversationId).then((pendingRecs) => {
+          const pendingUi = hydratePendingMessagesForUi(pendingRecs);
+          if (pendingUi.length === 0) return;
+          setMessages((prev) => {
+            let next = prev;
+            for (const p of pendingUi) {
+              next = reconcileIncomingMessage(next, p);
+            }
+            return next;
+          });
+        });
+
         return {
-          hydrated: finalMsgs.length > 0,
+          hydrated: memMsgs.messages.length > 0,
           skipNetworkFetch: Boolean(
             (withinStaleWindow && matchesLatestServerMessage) || isOffline
           ),
@@ -367,10 +385,6 @@ export function usePaginatedConversationMessages({
       },
       options?: { isHighlightView?: boolean }
     ) => {
-      const pendingRecs = userId
-        ? await getPendingOutgoingMessages(userId, conversationId)
-        : [];
-      const pendingUi = hydratePendingMessagesForUi(pendingRecs);
       const isHighlightView = Boolean(options?.isHighlightView);
 
       let nextList: Message[];
@@ -394,15 +408,26 @@ export function usePaginatedConversationMessages({
         nextList = [...msgData.messages];
       }
 
-      for (const p of pendingUi) {
-        nextList = reconcileIncomingMessage(nextList, p);
-      }
-
       const resolvedHasNewer = Boolean(msgData.hasNewer);
+      // Paint confirmed server messages immediately without waiting on IndexedDB pending lookup
       setMessages(nextList);
       setHasMore(resolvedHasMore);
       setNextCursor(resolvedNextCursor);
       setHasNewerMessages(resolvedHasNewer);
+
+      if (userId) {
+        void getPendingOutgoingMessages(userId, conversationId).then((pendingRecs) => {
+          const pendingUi = hydratePendingMessagesForUi(pendingRecs);
+          if (pendingUi.length === 0) return;
+          setMessages((prev) => {
+            let next = prev;
+            for (const p of pendingUi) {
+              next = reconcileIncomingMessage(next, p);
+            }
+            return next;
+          });
+        });
+      }
 
       if (userId && !isHighlightView) {
         const fetchedAt = Date.now();

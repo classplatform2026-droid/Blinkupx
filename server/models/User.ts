@@ -4,6 +4,9 @@ export type PrivacyVisibility = 'everyone' | 'contacts' | 'nobody';
 export type NotificationSoundTone = 'chime' | 'ping' | 'pop' | 'soft';
 export type UserRole = 'user' | 'admin';
 
+export type VirtualCharacterLanguage = 'auto' | 'banglish' | 'bangla' | 'english';
+export type VirtualCharacterReplyPace = 'instant' | 'natural' | 'slow';
+
 export interface IVirtualCharacterConfig {
   personality: string;
   apiKey: string;
@@ -11,6 +14,15 @@ export interface IVirtualCharacterConfig {
   autoEngage: boolean;
   realisticSchedule?: boolean;
   timezoneOffsetMinutes?: number;
+  preferredLanguage?: VirtualCharacterLanguage;
+  replyPace?: VirtualCharacterReplyPace;
+  allowProactiveInitiative?: boolean;
+  quietHoursEnabled?: boolean;
+  quietHoursStart?: string;
+  quietHoursEnd?: string;
+  dailyMessageLimit?: number;
+  customRules?: string;
+  blockedUserIds?: Types.ObjectId[];
 }
 
 export interface IUserPrivacySettings {
@@ -151,6 +163,50 @@ const userSchema = new Schema<IUser>(
       timezoneOffsetMinutes: {
         type: Number,
         default: 360,
+      },
+      preferredLanguage: {
+        type: String,
+        enum: ['auto', 'banglish', 'bangla', 'english'],
+        default: 'auto',
+      },
+      replyPace: {
+        type: String,
+        enum: ['instant', 'natural', 'slow'],
+        default: 'natural',
+      },
+      allowProactiveInitiative: {
+        type: Boolean,
+        default: true,
+      },
+      quietHoursEnabled: {
+        type: Boolean,
+        default: false,
+      },
+      quietHoursStart: {
+        type: String,
+        default: '01:00',
+        trim: true,
+      },
+      quietHoursEnd: {
+        type: String,
+        default: '07:30',
+        trim: true,
+      },
+      dailyMessageLimit: {
+        type: Number,
+        default: 0,
+        min: 0,
+        max: 500,
+      },
+      customRules: {
+        type: String,
+        default: '',
+        maxlength: 600,
+        trim: true,
+      },
+      blockedUserIds: {
+        type: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+        default: [],
       },
     },
     isVerified: {

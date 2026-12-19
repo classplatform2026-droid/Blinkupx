@@ -1,20 +1,27 @@
 import { Router } from 'express';
 import {
+  blockVirtualCharacterUser,
   connectVirtualCharacterToUser,
   createVirtualCharacter,
   deleteAdminCommunity,
+  deleteAdminGroup,
   deleteAdminUser,
   deleteVirtualCharacter,
   deleteVirtualCharacterMemory,
   enterUserAccount,
   enterVirtualCharacterAccount,
+  getAdminCommunityDetail,
+  getAdminGroupDetail,
   getAdminOverview,
   getVirtualCharacterInsights,
   joinVirtualCharacterToCommunity,
   listAdminCommunities,
+  listAdminConversationMessages,
+  listAdminGroups,
   listAdminUsers,
   listVirtualCharacters,
   refreshVirtualCharacterLife,
+  unblockVirtualCharacterUser,
   updateAdminUser,
   updateVirtualCharacter,
 } from '../controllers/adminController.ts';
@@ -31,7 +38,12 @@ router.post('/users/:id/enter', asyncHandler(enterUserAccount));
 router.patch('/users/:id', asyncHandler(updateAdminUser));
 router.delete('/users/:id', asyncHandler(deleteAdminUser));
 router.get('/communities', asyncHandler(listAdminCommunities));
+router.get('/communities/:id', asyncHandler(getAdminCommunityDetail));
 router.delete('/communities/:id', asyncHandler(deleteAdminCommunity));
+router.get('/groups', asyncHandler(listAdminGroups));
+router.get('/groups/:id', asyncHandler(getAdminGroupDetail));
+router.delete('/groups/:id', asyncHandler(deleteAdminGroup));
+router.get('/conversations/:id/messages', asyncHandler(listAdminConversationMessages));
 
 router.get('/virtual-characters', asyncHandler(listVirtualCharacters));
 router.post('/virtual-characters', asyncHandler(createVirtualCharacter));
@@ -60,6 +72,14 @@ router.post(
 router.post(
   '/virtual-characters/:id/enter',
   asyncHandler(enterVirtualCharacterAccount)
+);
+router.post(
+  '/virtual-characters/:id/block-user',
+  asyncHandler(blockVirtualCharacterUser)
+);
+router.delete(
+  '/virtual-characters/:id/block-user/:userId',
+  asyncHandler(unblockVirtualCharacterUser)
 );
 
 export default router;

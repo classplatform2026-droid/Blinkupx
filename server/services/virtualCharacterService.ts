@@ -4,8 +4,9 @@ import { Types } from 'mongoose';
 import type { Server } from 'socket.io';
 import { Conversation, type IConversation } from '../models/Conversation.ts';
 import { Message, type IMessage } from '../models/Message.ts';
-import { User, type IUser } from '../models/User.ts';
+import { User, type IUser, type VirtualCharacterLanguage } from '../models/User.ts';
 import { VirtualPendingReply } from '../models/VirtualPendingReply.ts';
+import { AppError } from '../utils/errors.ts';
 import { extractAndFetchLinkPreviews } from '../utils/linkPreview.ts';
 import { collectChatContext } from './ai/contextManager.ts';
 import { generateGeminiForCharacter } from './ai/virtualCharacterGeminiHelper.ts';
@@ -19,8 +20,11 @@ import {
 } from './humanBehaviorEngine.ts';
 import { getBlockRelationship } from './privacyService.ts';
 import {
+  formatElapsedGap,
   formatLifeStateForPrompt,
+  getCharacterLocalDateInfo,
   getOrAdvanceCharacterLifeState,
+  isWithinQuietHours,
   resolveUnifiedLivingActivity,
 } from './virtualCharacterLifeService.ts';
 import {
@@ -72,12 +76,91 @@ async function waitInterruptible(ms: number, handle: PendingCycleHandle): Promis
   return !handle.aborted;
 }
 
+export function isUserRestrictedForCharacter(
+  vc: Pick<IUser, 'virtualConfig'>,
+  targetUserId: string
+): boolean {
+  const list = vc.virtualConfig?.blockedUserIds;
+  if (!list || list.length === 0) return false;
+  return list.some((id) => id.toString() === targetUserId);
+}
+
+export async function getCharacterMessagesSentToday(
+  vc: Pick<IUser, '_id' | 'virtualConfig'>,
+  now: Date = new Date()
+): Promise<number> {
+  const { localDayStartUtc } = getCharacterLocalDateInfo(
+    vc.virtualConfig?.timezoneOffsetMinutes,
+    now
+  );
+  return Message.countDocuments({
+    senderId: vc._id,
+    deletedAt: null,
+    createdAt: { $gte: localDayStartUtc },
+  });
+}
+
+async function hasReachedDailyMessageLimit(
+  vc: Pick<IUser, '_id' | 'virtualConfig'>,
+  now: Date = new Date()
+): Promise<boolean> {
+  const limit = Number(vc.virtualConfig?.dailyMessageLimit ?? 0);
+  if (!Number.isFinite(limit) || limit <= 0) return false;
+  const sentToday = await getCharacterMessagesSentToday(vc, now);
+  return sentToday >= limit;
+}
+
+function buildTimeAwarenessBlock(params: {
+  config?: IUser['virtualConfig'];
+  previousMessageAt?: Date | string | null;
+  now?: Date;
+}): string {
+  const now = params.now ?? new Date();
+  const info = getCharacterLocalDateInfo(params.config?.timezoneOffsetMinutes, now);
+  const inQuietHours = isWithinQuietHours(params.config, now);
+  const dayTag = info.isFriday
+    ? 'Friday (Jumma/weekend vibe for BD/South Asia)'
+    : info.isWeekend
+      ? 'Weekend'
+      : 'Weekday';
+  const periodLabel = info.block.replace('_', ' ');
+  const gapText = formatElapsedGap(params.previousMessageAt, now);
+
+  const lines = [
+    'REAL-TIME CLOCK & TIME AWARENESS (CRITICAL — NEVER IGNORE):',
+    `- Right now for you: ${info.dayOfWeek}, ${info.formattedDate} — ${info.formattedTime} (${info.utcOffsetLabel})`,
+    `- Time of day: ${periodLabel} | Day type: ${dayTag}`,
+    inQuietHours
+      ? `- Quiet hours active (${params.config?.quietHoursStart || '01:00'}–${params.config?.quietHoursEnd || '07:30'}): you are resting/half-asleep, keep any reply super brief and drowsy.`
+      : '',
+    `- Time gap since previous message in this chat: ${gapText}`,
+    '- Time consistency rules: match greetings & meal/sleep references strictly to the exact clock above. NEVER say "good morning" at night/evening, NEVER ask "lunch korecho?" at 3 AM or midnight, and acknowledge naturally when replying after a long gap (e.g. hours later / next day) instead of pretending it was 1 minute ago.',
+  ];
+
+  return lines.filter(Boolean).join('\n');
+}
+
+function buildLanguagePreferenceDirective(pref?: VirtualCharacterLanguage): string {
+  switch (pref) {
+    case 'banglish':
+      return '- Admin language preference: Primarily reply in natural texting Banglish (Bengali written in English letters, e.g. "ki koros?", "accha wait", "onek tired lagche tbh").';
+    case 'bangla':
+      return '- Admin language preference: Primarily reply in natural spoken Bangla script (বাংলা, e.g. "আরেহ তাই নাকি 😂", "কি অবস্থা?", "ভালো লাগতেছে না"). Never use stiff bookish Bangla.';
+    case 'english':
+      return '- Admin language preference: Primarily reply in natural casual English (e.g. "wait really??", "ngl same", "nah i dont think so").';
+    default:
+      return '- Mirror the language & script the other person uses effortlessly:';
+  }
+}
+
 function buildHumanPersonaSystemPrompt(
   character: {
     fullName: string;
     username: string;
     bio?: string;
     personality?: string;
+    preferredLanguage?: VirtualCharacterLanguage;
+    customRules?: string;
   },
   plan?: ReceivingBehaviorPlan,
   peerContext?: {
@@ -86,6 +169,7 @@ function buildHumanPersonaSystemPrompt(
     recentSelfLines?: string[];
     recentSelfQuestions?: string[];
     lifeStateBlock?: string;
+    timeAwarenessBlock?: string;
     memoryBlock?: string;
     isPeerVirtual?: boolean;
   }
@@ -190,7 +274,7 @@ function buildHumanPersonaSystemPrompt(
     '- NEVER blindly agree with everything the user says. Have your own opinions, tastes, and pushback.',
     '',
     'LANGUAGE ADAPTATION (CRITICAL):',
-    '- Mirror the language & script the other person uses effortlessly:',
+    buildLanguagePreferenceDirective(character.preferredLanguage),
     '  • Spoken Bangla (বাংলা): use natural everyday Dhaka/colloquial Bangla (e.g. "আরেহ তাই নাকি 😂", "কি অবস্থা?", "ধুর ভালো লাগতেছে না", "সত্যি বলছো?"). NEVER use stiff/bookish/robotic Bangla like "আমি আপনাকে কীভাবে সাহায্য করতে পারি" or overly formal "আপনি" unless they use "আপনি" first.',
     '  • Banglish: natural texting Banglish (e.g. "ki koros?", "accha wait", "onek tired lagche tbh", "haha pagol naki").',
     '  • English: natural casual texting (e.g. "wait really??", "ngl same", "haha stop it 😭", "nah i dont think so").',
@@ -200,9 +284,13 @@ function buildHumanPersonaSystemPrompt(
     '2. Remember what BOTH of you already said, decided, promised, or experienced earlier (including missed/declined calls and your own earlier activity claims)—NEVER contradict yourself.',
     '3. NEVER ask the same question twice or ask something they already told you (e.g., do NOT keep asking "ki korcho?", "kemon acho?", "khecho?", or about topics already answered in chat/memory). React, share, or build forward instead.',
     '',
+    peerContext?.timeAwarenessBlock || '',
     peerContext?.lifeStateBlock || '',
     contextBlock,
     personalBlock,
+    character.customRules?.trim()
+      ? `\nEXTRA BOUNDARIES & RULES (STRICTLY FOLLOW):\n${character.customRules.trim()}`
+      : '',
     '',
     'CRITICAL IDENTITY & ANTI-ROBOT RULES:',
     '1. You are 100% a real human friend. NEVER say, hint, joke, or admit that you are an AI, bot, language model, or virtual character.',
@@ -570,6 +658,8 @@ async function executeVirtualReplyCycle(params: {
       isVerified: true,
     }).select('+virtualConfig.apiKey');
     if (!freshVc || freshVc.virtualConfig?.isActive === false) return;
+    if (isUserRestrictedForCharacter(freshVc, senderUserId)) return;
+    if (await hasReachedDailyMessageLimit(freshVc)) return;
 
     if (conversation.type === 'direct') {
       const rel = await getBlockRelationship(senderUserId, vcId);
@@ -614,7 +704,7 @@ async function executeVirtualReplyCycle(params: {
 
     const effectiveTrigger = latestUserMsg || triggerMessage;
 
-    const [{ contextTurns, replyTarget, conversationMeta }, senderDoc, lifeState, peerMemory] =
+    const [{ contextTurns, replyTarget, conversationMeta }, senderDoc, lifeState, peerMemory, previousMsgDoc] =
       await Promise.all([
         collectChatContext({
           conversationId: convId,
@@ -629,6 +719,16 @@ async function executeVirtualReplyCycle(params: {
           .lean(),
         getOrAdvanceCharacterLifeState(freshVc).catch(() => null),
         getCharacterMemoryForPeer(vcId, senderUserId).catch(() => null),
+        Message.findOne({
+          conversationId: conversation._id,
+          _id: { $ne: effectiveTrigger._id },
+          createdAt: { $lte: effectiveTrigger.createdAt },
+          deletedAt: null,
+          messageType: { $in: ['text', 'image', 'video', 'document', 'voice', 'call_event'] },
+        })
+          .sort({ createdAt: -1, _id: -1 })
+          .select('createdAt')
+          .lean(),
       ]);
 
     const speakerName = senderDoc?.fullName || senderDoc?.username || 'Someone';
@@ -682,6 +782,10 @@ async function executeVirtualReplyCycle(params: {
       `Reply naturally like a real human friend (${freshVc.fullName})—use casual imperfect texting style (short reactions or 2-3 separate bubbles when fitting), read their emotion, do not blindly over-agree, stay locked to your ONE current activity (${unifiedActivity.activityLabel}), and never repeat questions already asked. Return JSON matching the schema.`,
     ].filter(Boolean);
 
+    const timeAwarenessBlock = buildTimeAwarenessBlock({
+      config: freshVc.virtualConfig,
+      previousMessageAt: previousMsgDoc?.createdAt || null,
+    });
     const lifeStateBlock = formatLifeStateForPrompt(lifeState, freshVc, unifiedActivity);
     const memoryBlock = isPeerVirtual
       ? ''
@@ -693,6 +797,8 @@ async function executeVirtualReplyCycle(params: {
         username: freshVc.username,
         bio: freshVc.bio,
         personality: freshVc.virtualConfig?.personality,
+        preferredLanguage: freshVc.virtualConfig?.preferredLanguage,
+        customRules: freshVc.virtualConfig?.customRules,
       },
       effectivePlan,
       {
@@ -700,6 +806,7 @@ async function executeVirtualReplyCycle(params: {
         bio: senderDoc?.bio,
         recentSelfLines,
         recentSelfQuestions,
+        timeAwarenessBlock,
         lifeStateBlock,
         memoryBlock,
         isPeerVirtual,
@@ -723,12 +830,26 @@ async function executeVirtualReplyCycle(params: {
         textToSend = structuredReply.typoDraft.initialText;
       }
 
+      // Final guard before sending each bubble so a live admin block stops messages immediately
+      const latestCheck = await User.findById(vc._id)
+        .select('virtualConfig.isActive virtualConfig.blockedUserIds virtualConfig.dailyMessageLimit virtualConfig.timezoneOffsetMinutes')
+        .lean();
+      if (
+        !latestCheck ||
+        latestCheck.virtualConfig?.isActive === false ||
+        isUserRestrictedForCharacter(latestCheck as IUser, senderUserId) ||
+        (await hasReachedDailyMessageLimit(latestCheck as IUser))
+      ) {
+        break;
+      }
+
       const typingPlan = computeTypingDurationMs({
         text: textToSend,
         emotionalState: plan.emotionalState,
         importance: plan.importance,
         suggestedStyle: i === 0 ? structuredReply.replyStyle : undefined,
         isFollowUpBurst: i > 0,
+        replyPace: freshVc.virtualConfig?.replyPace,
       });
 
       await simulateHumanTyping({
@@ -956,6 +1077,10 @@ export async function maybeTriggerVirtualCharacterReplies(params: {
 
   for (const vc of activeCharacters) {
     const vcId = vc._id.toString();
+    // Admin restriction: never reply to a blocked user in direct, group, or community chats
+    if (isUserRestrictedForCharacter(vc, senderUserId)) continue;
+    if (await hasReachedDailyMessageLimit(vc)) continue;
+
     const isMentioned = directlyMentionedIds.has(vcId) || mentionsEveryone;
     const isRepliedTo = replyTargetSenderId === vcId;
 
@@ -1040,6 +1165,10 @@ export async function maybeTriggerVirtualCharacterReplies(params: {
       personality: vc.virtualConfig?.personality,
       realisticSchedule: vc.virtualConfig?.realisticSchedule,
       timezoneOffsetMinutes: vc.virtualConfig?.timezoneOffsetMinutes,
+      quietHoursEnabled: vc.virtualConfig?.quietHoursEnabled,
+      quietHoursStart: vc.virtualConfig?.quietHoursStart,
+      quietHoursEnd: vc.virtualConfig?.quietHoursEnd,
+      replyPace: vc.virtualConfig?.replyPace,
       isCurrentlyOnline: Boolean(vc.onlineStatus),
       isDirectChat: conversation.type === 'direct',
       isMentioned,
@@ -1121,7 +1250,15 @@ export async function recoverPendingVirtualReplies(params: {
         Message.findById(item.triggerMessageId),
       ]);
 
-      if (!conv || !vc || vc.virtualConfig?.isActive === false || !msg || msg.deletedAt) {
+      if (
+        !conv ||
+        !vc ||
+        vc.virtualConfig?.isActive === false ||
+        !msg ||
+        msg.deletedAt ||
+        isUserRestrictedForCharacter(vc, item.senderUserId.toString()) ||
+        (await hasReachedDailyMessageLimit(vc))
+      ) {
         await VirtualPendingReply.updateOne(
           { _id: item._id },
           { $set: { status: 'cancelled' } }
@@ -1142,6 +1279,10 @@ export async function recoverPendingVirtualReplies(params: {
         personality: vc.virtualConfig?.personality,
         realisticSchedule: vc.virtualConfig?.realisticSchedule,
         timezoneOffsetMinutes: vc.virtualConfig?.timezoneOffsetMinutes,
+        quietHoursEnabled: vc.virtualConfig?.quietHoursEnabled,
+        quietHoursStart: vc.virtualConfig?.quietHoursStart,
+        quietHoursEnd: vc.virtualConfig?.quietHoursEnd,
+        replyPace: vc.virtualConfig?.replyPace,
         isCurrentlyOnline: Boolean(vc.onlineStatus),
         isDirectChat: conv.type === 'direct',
         isMentioned: false,
@@ -1207,13 +1348,27 @@ export async function initiateVirtualCharacterConnection(params: {
   ]);
 
   if (!character) {
-    throw new Error('Virtual character not found.');
+    throw new AppError('Virtual character not found.', 404, 'USER_NOT_FOUND');
   }
   if (!targetUser) {
-    throw new Error('Target user not found.');
+    throw new AppError('Target user not found.', 404, 'USER_NOT_FOUND');
   }
   if (character._id.toString() === targetUser._id.toString()) {
-    throw new Error('Character cannot connect with itself.');
+    throw new AppError('Character cannot connect with itself.', 400, 'SELF_CONNECT');
+  }
+  if (isUserRestrictedForCharacter(character, targetUser._id.toString())) {
+    throw new AppError(
+      `${character.fullName} is blocked from messaging ${targetUser.fullName}. Unblock them from Blocklist first.`,
+      403,
+      'CHARACTER_USER_RESTRICTED'
+    );
+  }
+  if (await hasReachedDailyMessageLimit(character)) {
+    throw new AppError(
+      `${character.fullName} has reached today's daily message limit.`,
+      429,
+      'DAILY_LIMIT_REACHED'
+    );
   }
 
   let conversation = await Conversation.findOne({
@@ -1238,12 +1393,22 @@ export async function initiateVirtualCharacterConnection(params: {
   let messageText = params.customStarter?.trim() || '';
   if (!messageText) {
     try {
-      const systemInstruction = buildHumanPersonaSystemPrompt({
-        fullName: character.fullName,
-        username: character.username,
-        bio: character.bio,
-        personality: character.virtualConfig?.personality,
+      const timeAwarenessBlock = buildTimeAwarenessBlock({
+        config: character.virtualConfig,
+        previousMessageAt: null,
       });
+      const systemInstruction = buildHumanPersonaSystemPrompt(
+        {
+          fullName: character.fullName,
+          username: character.username,
+          bio: character.bio,
+          personality: character.virtualConfig?.personality,
+          preferredLanguage: character.virtualConfig?.preferredLanguage,
+          customRules: character.virtualConfig?.customRules,
+        },
+        undefined,
+        { timeAwarenessBlock }
+      );
       const raw = await generateGeminiForCharacter({
         character,
         systemInstruction,
@@ -1302,41 +1467,52 @@ export async function runVirtualCharacterInitiatives(params: {
       if (sentCount >= 2) break;
       const vcId = vc._id.toString();
 
-        const lifeState = await getOrAdvanceCharacterLifeState(vc).catch(() => null);
-        const activity = resolveCharacterActivity({
-          personality: vc.virtualConfig?.personality,
-          realisticSchedule: vc.virtualConfig?.realisticSchedule,
-          timezoneOffsetMinutes: vc.virtualConfig?.timezoneOffsetMinutes,
-          isCurrentlyOnline: Boolean(vc.onlineStatus),
-          hasRecentLiveExchange: false,
-          lifeState,
-        });
-        if (activity.availability === 'sleeping' || activity.availability === 'very_busy') {
-          continue;
-        }
+      // Respect admin proactive toggle, quiet hours, and daily limit
+      if (vc.virtualConfig?.allowProactiveInitiative === false) continue;
+      if (isWithinQuietHours(vc.virtualConfig)) continue;
+      if (await hasReachedDailyMessageLimit(vc)) continue;
 
-        const convs = await Conversation.find({
-          type: 'direct',
-          'participants.userId': vc._id,
-        })
-          .sort({ updatedAt: -1 })
-          .limit(10);
+      const lifeState = await getOrAdvanceCharacterLifeState(vc).catch(() => null);
+      const activity = resolveCharacterActivity({
+        personality: vc.virtualConfig?.personality,
+        realisticSchedule: vc.virtualConfig?.realisticSchedule,
+        timezoneOffsetMinutes: vc.virtualConfig?.timezoneOffsetMinutes,
+        quietHoursEnabled: vc.virtualConfig?.quietHoursEnabled,
+        quietHoursStart: vc.virtualConfig?.quietHoursStart,
+        quietHoursEnd: vc.virtualConfig?.quietHoursEnd,
+        isCurrentlyOnline: Boolean(vc.onlineStatus),
+        hasRecentLiveExchange: false,
+        lifeState,
+      });
+      if (activity.availability === 'sleeping' || activity.availability === 'very_busy') {
+        continue;
+      }
 
-        for (const conv of convs) {
-          if (sentCount >= 2) break;
-          const convId = conv._id.toString();
-          const cycleKey = `${convId}:${vcId}`;
-          if (activeCycles.has(cycleKey)) continue;
+      const convs = await Conversation.find({
+        type: 'direct',
+        'participants.userId': vc._id,
+      })
+        .sort({ updatedAt: -1 })
+        .limit(10);
 
-          const lastProactiveAt = lastProactiveByConv.get(cycleKey) || 0;
-          if (Date.now() - lastProactiveAt < 6 * 3600_000) continue;
+      for (const conv of convs) {
+        if (sentCount >= 2) break;
+        const convId = conv._id.toString();
+        const cycleKey = `${convId}:${vcId}`;
+        if (activeCycles.has(cycleKey)) continue;
 
-          const peerPart = conv.participants.find((p) => p.userId.toString() !== vcId);
-          if (!peerPart) continue;
-          const peerId = peerPart.userId.toString();
+        const lastProactiveAt = lastProactiveByConv.get(cycleKey) || 0;
+        if (Date.now() - lastProactiveAt < 6 * 3600_000) continue;
 
-          const rel = await getBlockRelationship(vcId, peerId);
-          if (rel.blocked) continue;
+        const peerPart = conv.participants.find((p) => p.userId.toString() !== vcId);
+        if (!peerPart) continue;
+        const peerId = peerPart.userId.toString();
+
+        // Admin per-user restriction
+        if (isUserRestrictedForCharacter(vc, peerId)) continue;
+
+        const rel = await getBlockRelationship(vcId, peerId);
+        if (rel.blocked) continue;
 
           const lastMsg = await Message.findOne({
             conversationId: conv._id,
@@ -1395,6 +1571,10 @@ export async function runVirtualCharacterInitiatives(params: {
             personality: vc.virtualConfig?.personality,
             realisticSchedule: vc.virtualConfig?.realisticSchedule,
             timezoneOffsetMinutes: vc.virtualConfig?.timezoneOffsetMinutes,
+            quietHoursEnabled: vc.virtualConfig?.quietHoursEnabled,
+            quietHoursStart: vc.virtualConfig?.quietHoursStart,
+            quietHoursEnd: vc.virtualConfig?.quietHoursEnd,
+            replyPace: vc.virtualConfig?.replyPace,
             isCurrentlyOnline: true,
             isDirectChat: true,
             isMentioned: false,
@@ -1420,12 +1600,18 @@ export async function runVirtualCharacterInitiatives(params: {
             },
           };
 
+          const timeAwarenessBlock = buildTimeAwarenessBlock({
+            config: vc.virtualConfig,
+            previousMessageAt: lastMsg.createdAt,
+          });
           const systemInstruction = buildHumanPersonaSystemPrompt(
             {
               fullName: vc.fullName,
               username: vc.username,
               bio: vc.bio,
               personality: vc.virtualConfig?.personality,
+              preferredLanguage: vc.virtualConfig?.preferredLanguage,
+              customRules: vc.virtualConfig?.customRules,
             },
             {
               ...effectivePlanInit,
@@ -1438,6 +1624,7 @@ export async function runVirtualCharacterInitiatives(params: {
               bio: peerUser.bio,
               recentSelfLines,
               recentSelfQuestions,
+              timeAwarenessBlock,
               lifeStateBlock: formatLifeStateForPrompt(lifeState, vc, unifiedInit),
               memoryBlock: formatMemoryForPrompt(peerMemory, peerFirstName),
             }

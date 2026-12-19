@@ -125,6 +125,9 @@ export function resolveCharacterActivity(params: {
   personality?: string;
   realisticSchedule?: boolean;
   timezoneOffsetMinutes?: number;
+  quietHoursEnabled?: boolean;
+  quietHoursStart?: string;
+  quietHoursEnd?: string;
   isCurrentlyOnline: boolean;
   hasRecentLiveExchange: boolean;
   lifeState?: IVirtualCharacterLifeState | null;
@@ -141,6 +144,9 @@ export function resolveCharacterActivity(params: {
         autoEngage: true,
         realisticSchedule: params.realisticSchedule,
         timezoneOffsetMinutes: params.timezoneOffsetMinutes,
+        quietHoursEnabled: params.quietHoursEnabled,
+        quietHoursStart: params.quietHoursStart,
+        quietHoursEnd: params.quietHoursEnd,
       },
     },
     hasRecentLiveExchange: params.hasRecentLiveExchange,
@@ -339,6 +345,9 @@ export function planReceivingBehavior(params: {
   personality?: string;
   realisticSchedule?: boolean;
   timezoneOffsetMinutes?: number;
+  quietHoursEnabled?: boolean;
+  quietHoursStart?: string;
+  quietHoursEnd?: string;
   isCurrentlyOnline: boolean;
   isDirectChat: boolean;
   isMentioned: boolean;
@@ -347,6 +356,7 @@ export function planReceivingBehavior(params: {
   incomingText: string;
   lastCharacterMessageAt?: Date | null;
   lifeState?: IVirtualCharacterLifeState | null;
+  replyPace?: 'instant' | 'natural' | 'slow';
   now?: Date;
 }): ReceivingBehaviorPlan {
   const now = params.now ?? new Date();
@@ -371,6 +381,9 @@ export function planReceivingBehavior(params: {
     personality: params.personality,
     realisticSchedule: params.realisticSchedule,
     timezoneOffsetMinutes: params.timezoneOffsetMinutes,
+    quietHoursEnabled: params.quietHoursEnabled,
+    quietHoursStart: params.quietHoursStart,
+    quietHoursEnd: params.quietHoursEnd,
     isCurrentlyOnline: params.isCurrentlyOnline,
     hasRecentLiveExchange,
     lifeState: params.lifeState,
@@ -494,6 +507,19 @@ export function planReceivingBehavior(params: {
     assessment.emotionalState !== 'caring' &&
     Math.random() < 0.14;
 
+  // Apply admin-configured reply pace multiplier (never shrink sleep hours into spam)
+  let scaledPreRead = preReadDelayMs;
+  let scaledPostRead = postReadThinkDelayMs;
+  if (mode !== 'sleeping') {
+    if (params.replyPace === 'instant') {
+      scaledPreRead = Math.max(300, Math.round(preReadDelayMs * 0.2));
+      scaledPostRead = Math.max(300, Math.round(postReadThinkDelayMs * 0.25));
+    } else if (params.replyPace === 'slow') {
+      scaledPreRead = Math.min(90 * 60_000, Math.round(preReadDelayMs * 1.75));
+      scaledPostRead = Math.min(45_000, Math.round(postReadThinkDelayMs * 1.6));
+    }
+  }
+
   return {
     mode,
     importance: assessment.importance,
@@ -502,9 +528,9 @@ export function planReceivingBehavior(params: {
     shouldPushBackOrHaveOwnTake: assessment.shouldPushBackOrHaveOwnTake,
     needsThinking: assessment.needsThinking,
     activity,
-    preReadDelayMs,
-    postReadThinkDelayMs,
-    totalPreTypingMs: preReadDelayMs + postReadThinkDelayMs,
+    preReadDelayMs: scaledPreRead,
+    postReadThinkDelayMs: scaledPostRead,
+    totalPreTypingMs: scaledPreRead + scaledPostRead,
     shouldAppearOfflineUntilRead,
     preferredLengthHint,
     allowBurstSplit,
@@ -545,6 +571,7 @@ export function computeTypingDurationMs(params: {
   importance: MessageImportance;
   suggestedStyle?: TypingBehaviorStyle;
   isFollowUpBurst?: boolean;
+  replyPace?: 'instant' | 'natural' | 'slow';
 }): { style: TypingBehaviorStyle; durationMs: number } {
   const style = classifyTypingStyle(
     params.text,
@@ -552,11 +579,17 @@ export function computeTypingDurationMs(params: {
     params.suggestedStyle
   );
   const len = params.text.trim().length;
+  const paceScale =
+    params.replyPace === 'instant' ? 0.45 : params.replyPace === 'slow' ? 1.35 : 1;
+  const scaleMs = (ms: number) => Math.max(450, Math.round(ms * paceScale));
 
   // Urgent replies shouldn't crawl
   if (params.importance === 'urgent') {
     const quickMs = Math.min(4_000, Math.max(1_000, 950 + len * 16));
-    return { style: len <= 35 ? 'short' : 'simple_sentence', durationMs: quickMs };
+    return {
+      style: len <= 35 ? 'short' : 'simple_sentence',
+      durationMs: scaleMs(quickMs),
+    };
   }
 
   switch (style) {
@@ -566,7 +599,7 @@ export function computeTypingDurationMs(params: {
       const max = params.isFollowUpBurst ? 2_200 : 2_800;
       return {
         style,
-        durationMs: sampleNaturalMs(base, max, ratio * 0.7),
+        durationMs: scaleMs(sampleNaturalMs(base, max, ratio * 0.7)),
       };
     }
     case 'simple_sentence': {
@@ -575,28 +608,28 @@ export function computeTypingDurationMs(params: {
       const max = params.isFollowUpBurst ? 4_000 : 5_200;
       return {
         style,
-        durationMs: sampleNaturalMs(base, max, 0.25 + ratio * 0.5),
+        durationMs: scaleMs(sampleNaturalMs(base, max, 0.25 + ratio * 0.5)),
       };
     }
     case 'normal_paragraph': {
       const ratio = Math.min(1, Math.max(0, (len - 115) / 165));
       return {
         style,
-        durationMs: sampleNaturalMs(4_800, 12_000, 0.2 + ratio * 0.6),
+        durationMs: scaleMs(sampleNaturalMs(4_800, 12_000, 0.2 + ratio * 0.6)),
       };
     }
     case 'long': {
       const ratio = Math.min(1, Math.max(0, (len - 280) / 300));
       return {
         style,
-        durationMs: sampleNaturalMs(10_000, 22_000, 0.2 + ratio * 0.6),
+        durationMs: scaleMs(sampleNaturalMs(10_000, 22_000, 0.2 + ratio * 0.6)),
       };
     }
     case 'emotional_thoughtful': {
       const ratio = Math.min(1, Math.max(0, (len - 120) / 350));
       return {
         style,
-        durationMs: sampleNaturalMs(9_000, 24_000, 0.2 + ratio * 0.5),
+        durationMs: scaleMs(sampleNaturalMs(9_000, 24_000, 0.2 + ratio * 0.5)),
       };
     }
   }

@@ -2,6 +2,7 @@ import axios from 'axios';
 import type {
   AdminCommunityItem,
   AdminOverviewStats,
+  AdminSpaceDetail,
   CallHistoryItem,
   CallSessionSnapshot,
   CallTokenResponse,
@@ -23,7 +24,9 @@ import type {
   UserSettings,
   VirtualCharacter,
   VirtualCharacterInsights,
+  VirtualCharacterLanguage,
   VirtualCharacterLifeState,
+  VirtualCharacterReplyPace,
 } from '../types';
 
 const AUTH_TOKEN_KEY = 'blinkupz_token';
@@ -823,11 +826,18 @@ export const adminApi = {
     );
     return res.data;
   },
-  listCommunities: async () => {
+  listCommunities: async (q = '') => {
     const res = await api.get<{
       success: boolean;
       data: AdminCommunityItem[];
-    }>('/admin/communities');
+    }>('/admin/communities', { params: q ? { q } : undefined });
+    return res.data.data;
+  },
+  getCommunityDetail: async (id: string) => {
+    const res = await api.get<{
+      success: boolean;
+      data: AdminSpaceDetail;
+    }>(`/admin/communities/${encodeURIComponent(id)}`);
     return res.data.data;
   },
   deleteCommunity: async (id: string) => {
@@ -835,6 +845,47 @@ export const adminApi = {
       `/admin/communities/${encodeURIComponent(id)}`
     );
     return res.data;
+  },
+  listGroups: async (q = '') => {
+    const res = await api.get<{
+      success: boolean;
+      data: AdminCommunityItem[];
+    }>('/admin/groups', { params: q ? { q } : undefined });
+    return res.data.data;
+  },
+  getGroupDetail: async (id: string) => {
+    const res = await api.get<{
+      success: boolean;
+      data: AdminSpaceDetail;
+    }>(`/admin/groups/${encodeURIComponent(id)}`);
+    return res.data.data;
+  },
+  deleteGroup: async (id: string) => {
+    const res = await api.delete<{ success: boolean; message: string }>(
+      `/admin/groups/${encodeURIComponent(id)}`
+    );
+    return res.data;
+  },
+  listSpaceMessages: async (
+    conversationId: string,
+    opts?: { cursor?: string | null; limit?: number }
+  ) => {
+    const params: Record<string, string | number> = { limit: opts?.limit ?? 30 };
+    if (opts?.cursor) params.cursor = opts.cursor;
+    const res = await api.get<{
+      success: boolean;
+      data: {
+        conversationId: string;
+        conversationType: 'community' | 'group';
+        conversationName: string;
+        messages: Message[];
+        hasMore: boolean;
+        nextCursor: string | null;
+      };
+    }>(`/admin/conversations/${encodeURIComponent(conversationId)}/messages`, {
+      params,
+    });
+    return res.data.data;
   },
   listVirtualCharacters: async () => {
     const res = await api.get<{
@@ -853,6 +904,14 @@ export const adminApi = {
     autoEngage?: boolean;
     realisticSchedule?: boolean;
     timezoneOffsetMinutes?: number;
+    preferredLanguage?: VirtualCharacterLanguage;
+    replyPace?: VirtualCharacterReplyPace;
+    allowProactiveInitiative?: boolean;
+    quietHoursEnabled?: boolean;
+    quietHoursStart?: string;
+    quietHoursEnd?: string;
+    dailyMessageLimit?: number;
+    customRules?: string;
   }) => {
     const res = await api.post<{
       success: boolean;
@@ -875,6 +934,14 @@ export const adminApi = {
       autoEngage?: boolean;
       realisticSchedule?: boolean;
       timezoneOffsetMinutes?: number;
+      preferredLanguage?: VirtualCharacterLanguage;
+      replyPace?: VirtualCharacterReplyPace;
+      allowProactiveInitiative?: boolean;
+      quietHoursEnabled?: boolean;
+      quietHoursStart?: string;
+      quietHoursEnd?: string;
+      dailyMessageLimit?: number;
+      customRules?: string;
     }
   ) => {
     const res = await api.patch<{
@@ -882,6 +949,24 @@ export const adminApi = {
       message: string;
       data: VirtualCharacter;
     }>(`/admin/virtual-characters/${encodeURIComponent(id)}`, payload);
+    return res.data;
+  },
+  blockVirtualCharacterUser: async (id: string, userId: string) => {
+    const res = await api.post<{
+      success: boolean;
+      message: string;
+      data: VirtualCharacter;
+    }>(`/admin/virtual-characters/${encodeURIComponent(id)}/block-user`, { userId });
+    return res.data;
+  },
+  unblockVirtualCharacterUser: async (id: string, userId: string) => {
+    const res = await api.delete<{
+      success: boolean;
+      message: string;
+      data: VirtualCharacter;
+    }>(
+      `/admin/virtual-characters/${encodeURIComponent(id)}/block-user/${encodeURIComponent(userId)}`
+    );
     return res.data;
   },
   deleteVirtualCharacter: async (id: string) => {

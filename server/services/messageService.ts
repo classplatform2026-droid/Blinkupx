@@ -142,6 +142,161 @@ export function serializeMessage(
   };
 }
 
+export const MESSAGE_LIST_SELECT =
+  'conversationId senderId senderType clientMessageId content messageType attachments links replyTo forwardedFrom callEvent aiMeta mentions reactions editedAt deletedAt deliveredTo readBy deliveryStatus createdAt';
+
+type LeanUserForMessage = {
+  _id: Types.ObjectId;
+  fullName: string;
+  username: string;
+  avatar?: string;
+  blockedUsers?: Array<Types.ObjectId>;
+  settings?: { privacy?: { profilePhoto?: 'everyone' | 'contacts' | 'nobody' } } | null;
+};
+
+export async function hydrateAndSerializeMessages(
+  rawDocs: Array<Record<string, any> & { _id: Types.ObjectId }>,
+  viewerId: string | null,
+  options?: {
+    directPeerIds?: string[];
+    skipPrivacy?: boolean;
+  }
+) {
+  if (rawDocs.length === 0) return [];
+
+  const replyIdSet = new Set<string>();
+  const userIdSet = new Set<string>();
+  if (viewerId && Types.ObjectId.isValid(viewerId) && !options?.skipPrivacy) {
+    userIdSet.add(viewerId);
+  }
+
+  for (const doc of rawDocs) {
+    if (doc.senderType !== 'ai' && doc.senderId) {
+      const sid = doc.senderId.toString();
+      if (Types.ObjectId.isValid(sid)) userIdSet.add(sid);
+    }
+    if (doc.replyTo) {
+      const rid = doc.replyTo.toString();
+      if (Types.ObjectId.isValid(rid)) replyIdSet.add(rid);
+    }
+  }
+
+  const replyDocs =
+    replyIdSet.size > 0
+      ? await Message.find({ _id: { $in: Array.from(replyIdSet) } })
+          .select('content messageType senderType deletedAt senderId mentions')
+          .lean()
+      : [];
+
+  for (const rd of replyDocs) {
+    if (rd.senderType !== 'ai' && rd.senderId) {
+      const rsid = rd.senderId.toString();
+      if (Types.ObjectId.isValid(rsid)) userIdSet.add(rsid);
+    }
+  }
+
+  const users =
+    userIdSet.size > 0
+      ? ((await User.find({ _id: { $in: Array.from(userIdSet) } })
+          .select(
+            options?.skipPrivacy
+              ? 'fullName username avatar'
+              : 'fullName username avatar blockedUsers settings.privacy.profilePhoto'
+          )
+          .lean()) as unknown as LeanUserForMessage[])
+      : [];
+
+  const userMap = new Map<string, LeanUserForMessage>();
+  for (const u of users) {
+    userMap.set(u._id.toString(), u);
+  }
+
+  let contactIds = new Set<string>(options?.directPeerIds || []);
+  let blockedByViewerIds = new Set<string>();
+
+  if (viewerId && !options?.skipPrivacy) {
+    const viewerDoc = userMap.get(viewerId);
+    if (viewerDoc?.blockedUsers?.length) {
+      blockedByViewerIds = new Set(viewerDoc.blockedUsers.map((id) => id.toString()));
+    }
+
+    // Only hit Conversation.find if a non-self, non-known-direct sender restricts avatar to 'contacts'
+    const needsContactLookup = users
+      .filter((u) => {
+        const uid = u._id.toString();
+        if (uid === viewerId || contactIds.has(uid)) return false;
+        return u.settings?.privacy?.profilePhoto === 'contacts';
+      })
+      .map((u) => u._id);
+
+    if (needsContactLookup.length > 0 && Types.ObjectId.isValid(viewerId)) {
+      const viewerObjId = new Types.ObjectId(viewerId);
+      const directConvs = await Conversation.find({
+        type: 'direct',
+        $and: [
+          { 'participants.userId': viewerObjId },
+          { 'participants.userId': { $in: needsContactLookup } },
+        ],
+      })
+        .select('participants.userId')
+        .lean();
+
+      for (const dc of directConvs) {
+        for (const p of dc.participants) {
+          const pid = p.userId.toString();
+          if (pid !== viewerId) contactIds.add(pid);
+        }
+      }
+    }
+  }
+
+  const replyMap = new Map<string, Record<string, any>>();
+  for (const rd of replyDocs) {
+    const replySender =
+      rd.senderType !== 'ai' && rd.senderId
+        ? userMap.get(rd.senderId.toString()) || null
+        : null;
+    replyMap.set(rd._id.toString(), {
+      ...rd,
+      senderId: replySender
+        ? {
+            _id: replySender._id,
+            fullName: replySender.fullName,
+            username: replySender.username,
+          }
+        : rd.senderId,
+    });
+  }
+
+  const viewerContext: ViewerRelationshipContext | undefined =
+    options?.skipPrivacy || !viewerId
+      ? undefined
+      : {
+          viewerId,
+          contactIds,
+          blockedByViewerIds,
+        };
+
+  return rawDocs.map((doc) => {
+    const hydratedSender =
+      doc.senderType !== 'ai' && doc.senderId
+        ? userMap.get(doc.senderId.toString()) || doc.senderId
+        : doc.senderId;
+    const hydratedReply = doc.replyTo
+      ? replyMap.get(doc.replyTo.toString()) || null
+      : null;
+
+    return serializeMessage(
+      {
+        ...doc,
+        senderId: hydratedSender,
+        replyTo: hydratedReply,
+      },
+      viewerContext
+    );
+  });
+}
+
 async function enrichMessageLinksInBackground(
   messageId: Types.ObjectId,
   conversationId: string,

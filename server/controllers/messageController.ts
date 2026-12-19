@@ -6,16 +6,14 @@ import { Conversation } from '../models/Conversation.ts';
 import { Message } from '../models/Message.ts';
 import {
   createAndDispatchMessage,
+  hydrateAndSerializeMessages,
+  MESSAGE_LIST_SELECT,
   serializeMessage,
 } from '../services/messageService.ts';
 import {
   notifyNewlyMentionedOnEdit,
   resolveConversationMentions,
 } from '../services/mentionService.ts';
-import {
-  getViewerRelationshipContext,
-  PUBLIC_USER_SELECT,
-} from '../services/privacyService.ts';
 import { getIO } from '../sockets/index.ts';
 import { AppError } from '../utils/errors.ts';
 import { extractAndFetchLinkPreviews } from '../utils/linkPreview.ts';
@@ -79,17 +77,12 @@ export async function listMessages(req: AuthenticatedRequest, res: Response) {
       _id: convObjectId,
       'participants.userId': viewerObjectId,
     })
-      .select('_id')
+      .select('_id type participants.userId')
       .lean(),
     Message.find(query)
+      .select(MESSAGE_LIST_SELECT)
       .sort({ createdAt: -1, _id: -1 })
       .limit(limit + 1)
-      .populate('senderId', PUBLIC_USER_SELECT)
-      .populate({
-        path: 'replyTo',
-        select: 'content messageType senderType deletedAt senderId mentions',
-        populate: { path: 'senderId', select: 'fullName username' },
-      })
       .lean(),
   ]);
 
@@ -107,22 +100,21 @@ export async function listMessages(req: AuthenticatedRequest, res: Response) {
       ? encodeMessageCursor(oldestDoc.createdAt, oldestDoc._id.toString())
       : null;
 
-  const senderIds = Array.from(
-    new Set(
-      pageDocs
-        .map((d) => {
-          const s = d.senderId as unknown as { _id?: { toString(): string } };
-          return s?._id ? s._id.toString() : String(d.senderId);
-        })
-        .filter(Boolean)
-    )
-  );
-  const viewerContext = await getViewerRelationshipContext(userId, senderIds);
+  const directPeerIds =
+    conv.type === 'direct'
+      ? conv.participants
+          .map((p) => p.userId.toString())
+          .filter((id) => id !== userId)
+      : undefined;
+
+  const messages = await hydrateAndSerializeMessages(pageDocs, userId, {
+    directPeerIds,
+  });
 
   res.json({
     success: true,
     data: {
-      messages: pageDocs.map((m) => serializeMessage(m, viewerContext)),
+      messages,
       hasMore,
       nextCursor,
     },
@@ -414,7 +406,7 @@ export async function getMessagesAround(req: AuthenticatedRequest, res: Response
       _id: convObjectId,
       'participants.userId': viewerObjectId,
     })
-      .select('_id')
+      .select('_id type participants.userId')
       .lean(),
     Message.findOne({
       _id: messageId,
@@ -445,14 +437,9 @@ export async function getMessagesAround(req: AuthenticatedRequest, res: Response
         { createdAt: target.createdAt, _id: { $lte: target._id } },
       ],
     })
+      .select(MESSAGE_LIST_SELECT)
       .sort({ createdAt: -1, _id: -1 })
       .limit(21)
-      .populate('senderId', PUBLIC_USER_SELECT)
-      .populate({
-        path: 'replyTo',
-        select: 'content messageType senderType deletedAt senderId mentions',
-        populate: { path: 'senderId', select: 'fullName username' },
-      })
       .lean(),
     Message.find({
       ...baseFilter,
@@ -461,14 +448,9 @@ export async function getMessagesAround(req: AuthenticatedRequest, res: Response
         { createdAt: target.createdAt, _id: { $gt: target._id } },
       ],
     })
+      .select(MESSAGE_LIST_SELECT)
       .sort({ createdAt: 1, _id: 1 })
       .limit(21)
-      .populate('senderId', PUBLIC_USER_SELECT)
-      .populate({
-        path: 'replyTo',
-        select: 'content messageType senderType deletedAt senderId mentions',
-        populate: { path: 'senderId', select: 'fullName username' },
-      })
       .lean(),
   ]);
 
@@ -486,22 +468,21 @@ export async function getMessagesAround(req: AuthenticatedRequest, res: Response
       ? encodeMessageCursor(oldestLoaded.createdAt, oldestLoaded._id.toString())
       : null;
 
-  const senderIds = Array.from(
-    new Set(
-      combined
-        .map((d) => {
-          const s = d.senderId as unknown as { _id?: { toString(): string } };
-          return s?._id ? s._id.toString() : String(d.senderId);
-        })
-        .filter(Boolean)
-    )
-  );
-  const viewerContext = await getViewerRelationshipContext(userId, senderIds);
+  const directPeerIds =
+    conv.type === 'direct'
+      ? conv.participants
+          .map((p) => p.userId.toString())
+          .filter((id) => id !== userId)
+      : undefined;
+
+  const messages = await hydrateAndSerializeMessages(combined, userId, {
+    directPeerIds,
+  });
 
   res.json({
     success: true,
     data: {
-      messages: combined.map((m) => serializeMessage(m, viewerContext)),
+      messages,
       hasMore,
       hasNewer,
       nextCursor,
